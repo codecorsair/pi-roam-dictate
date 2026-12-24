@@ -38,10 +38,10 @@ export default defineFacet((host, self) => {
             const current = await selection(ctx);
             if (!current) return response(503, "unavailable");
             const signal = ctx.abortSignal ?? new AbortController().signal;
-            const { backend, language, prompt, token } = current.selected;
+            const { backend, language, prompt, token, removing } = current.selected;
             let transcript: string;
             if (backend === "openai") {
-              if (!token) return response(412, "openai_key_missing");
+              if (!token || removing) return response(412, "openai_key_missing");
               try {
                 const secrets = await ctx.get(Secrets, {});
                 transcript = await withSecret(secrets, { thing: current.thing, token },

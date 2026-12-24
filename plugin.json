@@ -3,7 +3,7 @@
   "name": "jbcode.dictate",
   "version": "0.1.0",
   "title": "Dictate",
-  "description": "Dictate into the composer with your browser microphone and the host's pi-dictate service.",
+  "description": "Dictate into the composer with your browser microphone using OpenAI or the host’s pi-dictate service.",
   "requires": [
     "pi.transcript",
     "pi.sign-in",

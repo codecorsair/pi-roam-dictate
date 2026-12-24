@@ -11,5 +11,5 @@ export const SOURCE_HEADER = "x-dictate-source";
 export const SETTINGS = dictatePlugin.route("settings");
 export const KEY = dictatePlugin.route("key");
 export const MAX_KEY_LENGTH = 512;
-export const MAX_PROMPT_LENGTH = 500;
+export { MAX_PROMPT_LENGTH } from "./preferences.ts";
 export type Settings = { backend: "host" | "openai"; language: string; prompt: string };

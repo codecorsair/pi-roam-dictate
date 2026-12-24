@@ -1,4 +1,5 @@
 import { DictateFailure } from "./bridge.ts";
+import { isLanguage, MAX_PROMPT_LENGTH } from "./preferences.ts";
 
 const ENDPOINT = "https://api.openai.com/v1/audio/transcriptions";
 const RATE = 24_000;
@@ -72,7 +73,7 @@ export async function transcribeOpenAI(
   }
 
   const { language = "", prompt = "" } = options ?? {};
-  if ((language && !/^[a-z]{2}$/.test(language)) || prompt.length > 500) throw new DictateFailure("failed");
+  if (!isLanguage(language) || prompt.length > MAX_PROMPT_LENGTH) throw new DictateFailure("failed");
 
   const controller = new AbortController();
   const abort = () => controller.abort();

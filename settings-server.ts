@@ -1,15 +1,17 @@
-import { type Context, type Ctx, type FacetHost, method, obj, oneOf, type PiRoamPrincipal, str, ThingId } from "@earendil-works/pi-roam/v1";
+import { bool, type Context, type Ctx, type FacetHost, method, obj, oneOf, type PiRoamPrincipal, str, ThingId } from "@earendil-works/pi-roam/v1";
 import { callerKey, type HttpRequest, type HttpResponse, OneThing, OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
+import { removeCredential } from "./credential-removal.ts";
+import { isLanguage } from "./preferences.ts";
 import { dictatePlugin } from "./plugin.ts";
 import { DictateSettingsKind } from "./settings.ts";
 import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
 const fields = {
-  backend: oneOf("host", "openai"), language: str({ max: 2 }), prompt: str({ max: MAX_PROMPT_LENGTH }), token: str(),
+  backend: oneOf("host", "openai"), language: str({ max: 2 }), prompt: str({ max: MAX_PROMPT_LENGTH }), token: str(), removing: bool(),
 };
-const rows = dictatePlugin.table("settings", { version: 1, columns: { thing: ThingId, backend: str<Settings["backend"]>(), language: str(), prompt: str(), token: str() }, key: ["thing"] });
-const defaults = { backend: "host", language: "", prompt: "", token: "" } as const;
+const rows = dictatePlugin.table("settings", { version: 1, columns: { thing: ThingId, backend: str<Settings["backend"]>(), language: str(), prompt: str(), token: str(), removing: bool() }, key: ["thing"] });
+const defaults = { backend: "host", language: "", prompt: "", token: "", removing: false } as const;
 const Store = dictatePlugin.local("settings-store", {
   version: 1,
   params: {},
@@ -19,7 +21,7 @@ const Store = dictatePlugin.local("settings-store", {
   },
 });
 
-type Selection = Settings & { token: string };
+type Selection = Settings & { token: string; removing: boolean };
 
 export async function selection(ctx: Ctx) {
   const thing = (await ctx.get(OneThing, { kind: DictateSettingsKind.name })).thing.value;
@@ -42,15 +44,15 @@ export function codeResponse(status: number, code: string): HttpResponse {
   return { kind: "json", status, headers: noStore, value: { code } };
 }
 
-function status({ backend, language, prompt, token }: Selection): HttpResponse {
-  return { kind: "json", headers: noStore, value: { backend, language, prompt, hasKey: token !== "" } };
+function status({ backend, language, prompt, token, removing }: Selection): HttpResponse {
+  return { kind: "json", headers: noStore, value: { backend, language, prompt, hasKey: token !== "" || removing, removalPending: removing } };
 }
 
 function settingsOf(input: unknown): Settings | undefined {
   if (!input || typeof input !== "object" || !("backend" in input) || !("language" in input) || !("prompt" in input)) return;
   const { backend, language, prompt } = input;
   if (Object.keys(input).length !== 3 || (backend !== "openai" && backend !== "host") ||
-      typeof language !== "string" || (language !== "" && (language.length !== 2 || !/^[a-z]{2}$/.test(language))) ||
+      typeof language !== "string" || !isLanguage(language) ||
       typeof prompt !== "string" || prompt.length > MAX_PROMPT_LENGTH || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(prompt)) return;
   return { backend, language, prompt };
 }
@@ -61,7 +63,7 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
     const table = self.table(rows);
     const read = async (thing: ThingId, ctx: Context): Promise<Selection> => {
       const row = await self.tx((tx) => tx.get(table, { thing }), ctx);
-      return row ? { backend: row.backend, language: row.language, prompt: row.prompt, token: row.token } : defaults;
+      return row ? { backend: row.backend, language: row.language, prompt: row.prompt, token: row.token, removing: row.removing } : defaults;
     };
     const active = self.get(OneThing, { kind: DictateSettingsKind.name });
     const secrets = self.get(Secrets, {});
@@ -101,7 +103,7 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
         const current = await selection(ctx);
         if (!current) return codeResponse(503, "unavailable");
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
-        const value = { ...settings, token: current.selected.token };
+        const value = { ...settings, token: current.selected.token, removing: current.selected.removing };
         await current.store.write({ thing: current.thing, ...value }, ctx);
         return status(value);
       }
@@ -111,10 +113,9 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
         const { thing, store, selected } = current;
         const secrets = await ctx.get(Secrets, {});
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
-        const value = { ...selected, token: "" };
-        await store.write({ thing, ...value }, ctx);
-        await secrets.keepOnly({ thing }, ctx);
-        return status(value);
+        return status(await removeCredential(selected,
+          (value) => store.write({ thing, ...value }, ctx),
+          () => secrets.keepOnly({ thing }, ctx)));
       }
       if (request.headers.get("content-type") !== "text/plain; charset=utf-8") return codeResponse(415, "unsupported_media_type");
       const key = new Uint8Array(MAX_KEY_LENGTH);
@@ -132,7 +133,7 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
         const secrets = await ctx.get(Secrets, {});
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
         const token = await secrets.put({ thing, value: bytes }, ctx);
-        const value = { ...selected, token };
+        const value = { ...selected, token, removing: false };
         await store.write({ thing, ...value }, ctx);
         await secrets.keepOnly({ thing, tokens: [token] }, ctx);
         return status(value);

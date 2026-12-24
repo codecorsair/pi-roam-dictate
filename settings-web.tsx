@@ -2,16 +2,16 @@ import { Button, Field, Input, Separator, Stack, Text, TextArea } from "@earendi
 import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { ErrorLine, PickRow, RowHeading, RowList, RowNote, useMe, type ThingSettingsProps } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { isLanguage } from "./preferences.ts";
 import type { DictateSettingsKind } from "./settings.ts";
 import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
-type SettingsStatus = Settings & { hasKey: boolean };
+type SettingsStatus = Settings & { hasKey: boolean; removalPending: boolean };
 type Change = "preferences" | "saveKey" | "removeKey";
 const backends = [
   { value: "host", label: "Host service" },
   { value: "openai", label: "OpenAI" },
 ] as const;
-const languagePattern = /^[a-z]{2}$/;
 
 export function DictateSettings({ thing, readOnly }: ThingSettingsProps<typeof DictateSettingsKind>) {
   const me = useMe();
@@ -34,11 +34,11 @@ async function request(route: string, signal: AbortSignal, init: RequestInit = {
   if (!response.ok) throw new Error("Dictate request failed.");
   const data: Partial<SettingsStatus> | null = await response.json();
   if (!data || (data.backend !== "host" && data.backend !== "openai") || typeof data.hasKey !== "boolean" ||
-      typeof data.language !== "string" || typeof data.prompt !== "string") {
+      typeof data.language !== "string" || typeof data.prompt !== "string" || typeof data.removalPending !== "boolean") {
     throw new Error("Unexpected Dictate status.");
   }
   // Keep only the documented status fields. Raw request and response errors may contain secret data.
-  return { backend: data.backend, language: data.language, prompt: data.prompt, hasKey: data.hasKey };
+  return { backend: data.backend, language: data.language, prompt: data.prompt, hasKey: data.hasKey, removalPending: data.removalPending };
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -86,6 +86,13 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
           : change === "saveKey" ? "Couldn’t save the OpenAI API key. Enter it again to retry."
           : "Couldn’t remove the OpenAI API key. Try again.";
         setError(errorText(failure, fallback));
+        // A failed removal can have already disabled the key. Refresh the persisted status without clearing drafts.
+        if (change === "removeKey") {
+          await request(SETTINGS, controller.signal).then(
+            (status) => { if (!controller.signal.aborted) setSaved(status); },
+            () => {},
+          );
+        }
       }
     } finally {
       currentWrite.current = null;
@@ -104,7 +111,7 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
 
   const { backend, language, prompt } = { ...saved, ...draft };
   const dirty = backend !== saved.backend || language !== saved.language || prompt !== saved.prompt;
-  const invalidLanguage = language !== "" && !languagePattern.test(language);
+  const invalidLanguage = !isLanguage(language);
   const disabled = readOnly || pending !== undefined;
 
   function update(fields: Partial<Settings>) {
@@ -166,7 +173,7 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
             <Input value={language} onValueChange={(value) => update({ language: value })} readOnly={disabled}
               maxLength={2} autoCapitalize="none" autoComplete="off" spellCheck={false} />
             <Field.Description>Enter a two-letter lowercase code like en, or leave blank for automatic detection. Only applies to OpenAI.</Field.Description>
-            {invalidLanguage ? <Field.Error match>Use two lowercase letters.</Field.Error> : null}
+            {invalidLanguage ? <Field.Error match>Enter a valid ISO 639-1 code, like en or fr.</Field.Error> : null}
           </Field.Root>
           <Field.Root>
             <Field.Label>OpenAI vocabulary hints (optional)</Field.Label>
@@ -188,7 +195,8 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
       <Stack align="stretch" gap="small">
         <RowHeading>OpenAI API key</RowHeading>
         <RowNote>
-          {saved.hasKey ? "An OpenAI API key is saved." : "No OpenAI API key is saved. Dictation needs a key when you select OpenAI."}
+          {saved.removalPending ? "Key removal is pending. Retry removal or save a replacement to use OpenAI again." :
+            saved.hasKey ? "An OpenAI API key is saved." : "No OpenAI API key is saved. Dictation needs a key when you select OpenAI."}
         </RowNote>
         {readOnly ? null : (
           <form aria-label="OpenAI API key" autoComplete="off" onSubmit={saveKey}>
