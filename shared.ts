@@ -1,6 +1,9 @@
-import type { OpenAIModel } from "./preferences.ts";
+import type { Backend, DEFAULT_OPENAI_MODEL } from "./preferences.ts";
 import { dictatePlugin } from "./plugin.ts";
 export const TRANSCRIBE = dictatePlugin.route("transcribe");
+export const REALTIME_TICKET = dictatePlugin.route("realtime-ticket");
+export const REALTIME_SOCKET = dictatePlugin.route("realtime");
+export const REALTIME_FRAME_BYTES = 16 * 1024;
 export const CAPTURE_PROCESSOR = dictatePlugin.route("capture.js");
 export const CAPTURE_NAME = "jbcode-dictate-capture";
 export const BROWSER_RATE = 24_000;
@@ -14,4 +17,4 @@ export const KEY = dictatePlugin.route("key");
 export const META_KEY = dictatePlugin.route("meta-key");
 export const MAX_KEY_LENGTH = 512;
 export { MAX_PROMPT_LENGTH } from "./preferences.ts";
-export type Settings = { backend: "host" | "openai" | "meta"; model: OpenAIModel; language: string; prompt: string };
+export type Settings = { backend: Backend; model: typeof DEFAULT_OPENAI_MODEL; language: string; prompt: string };

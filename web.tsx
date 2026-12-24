@@ -2,9 +2,11 @@ import { IconButton } from "@earendil-works/elanor-react";
 import { defineFacet, PAGE_SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
 import { thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useRef, useState } from "react";
-import { capture, type Capture } from "./capture.ts";
-import { MAX_SECONDS, PCM_TYPE, SOURCE_HEADER, TRANSCRIBE } from "./shared.ts";
+import { useLayoutEffect, useRef, useState } from "react";
+import { capture, pcm16, type Capture } from "./capture.ts";
+import { RealtimeBrowserError, startRealtime, type RealtimeTurn } from "./realtime-browser.ts";
+import { resampler } from "./resampler.ts";
+import { MAX_SECONDS, PCM_TYPE, SETTINGS, SOURCE_HEADER, TRANSCRIBE, type Settings } from "./shared.ts";
 import styles from "./web.module.css";
 import { DictateSettingsKind, messages } from "./settings.ts";
 import { DictateSettings } from "./settings-web.tsx";
@@ -25,14 +27,26 @@ function OwnerControl(props: ComposerButtonProps) {
   return <Dictate key={JSON.stringify([me.person, workspace, session, conversation])} {...props} />;
 }
 
-type Phase = "idle" | "permission" | "recording" | "working";
-type Job = { abort: AbortController; phase: Phase; capture?: Capture; timer?: number };
+type Phase = "idle" | "permission" | "connecting" | "recording" | "live" | "working";
+type Job = {
+  abort: AbortController;
+  phase: Phase;
+  capture?: Capture;
+  realtime?: RealtimeTurn;
+  liveDeadline?: number;
+  timer?: number;
+};
 const phases: Record<Phase, string> = {
   idle: "Dictate with this device’s microphone",
   permission: "Waiting for microphone permission…",
+  connecting: "Connecting to realtime dictation…",
   recording: `Recording · ${MAX_SECONDS}s max`,
+  live: `Recording live · ${MAX_SECONDS}s max`,
   working: "Transcribing…",
 };
+const isRecording = (phase: Phase) => phase === "recording" || phase === "live";
+const LIMIT_REACHED = `Clip discarded. Stop within ${MAX_SECONDS} seconds to transcribe.`;
+const BACKGROUNDED = "Recording discarded when you left the page.";
 const errors: Record<number, string> = {
   401: "Sign in again to dictate.",
   403: "Dictation is available only to the Pi owner.",
@@ -44,24 +58,43 @@ const errors: Record<number, string> = {
   504: "Transcription timed out. Try a shorter clip.",
 };
 
+class DictateSettingsError extends Error {}
+
+async function readBackend(token: string, signal: AbortSignal): Promise<Settings["backend"]> {
+  try {
+    const response = await fetch(SETTINGS, {
+      method: "GET", credentials: "omit", redirect: "error", cache: "no-store", signal,
+      headers: { Authorization: `Bearer ${token}`, [SOURCE_HEADER]: "browser" },
+    });
+    if (!response.ok) throw new DictateSettingsError(errors[response.status] ?? "Couldn’t load Dictate settings. Try again.");
+    const result = await response.json() as { backend?: unknown } | null;
+    const backend = result?.backend;
+    if (backend === "host" || backend === "openai" || backend === "meta" || backend === "openai-realtime") return backend;
+  } catch (error) {
+    if (error instanceof DictateSettingsError) throw error;
+  }
+  throw new DictateSettingsError("Couldn’t load Dictate settings. Try again.");
+}
+
 function Dictate({ insert, focus }: ComposerButtonProps) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [notice, setNotice] = useState("");
   const current = useRef<Job | null>(null);
   // The composer can re-render while recording. Insert into its current editor at its current caret.
   const editor = useRef({ insert, focus });
-  useEffect(() => { editor.current = { insert, focus }; }, [insert, focus]);
+  useLayoutEffect(() => { editor.current = { insert, focus }; }, [insert, focus]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function hide() {
       const job = current.current;
-      if (document.hidden && (job?.phase === "permission" || job?.phase === "recording")) {
-        stopJob(job, "Recording discarded when you left the page.");
-      }
+      if (job && (job.phase !== "working" || job.realtime)) stopJob(job, BACKGROUNDED);
     }
-    document.addEventListener("visibilitychange", hide);
+    function visibilityChanged() { if (document.hidden) hide(); }
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("pagehide", hide);
     return () => {
-      document.removeEventListener("visibilitychange", hide);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("pagehide", hide);
       if (current.current) dispose(current.current);
       current.current = null;
     };
@@ -82,8 +115,30 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
     job.phase = next;
     setPhase(next);
   }
-  async function finish(job: Job) {
-    if (current.current !== job || job.phase !== "recording") return;
+  function insertFinal(job: Job, transcript: string) {
+    if (current.current !== job) return;
+    if (job.realtime && document.hidden) return stopJob(job, BACKGROUNDED);
+    const text = transcript.trim();
+    if (!text) return stopJob(job, "No speech recognized.");
+    editor.current.insert(text);
+    editor.current.focus();
+    stopJob(job);
+  }
+  async function finishLive(job: Job, turn: RealtimeTurn) {
+    if (!canSendLive(job)) return;
+    update(job, "working");
+    try {
+      // Capture posts the last partial frame before reporting that it has stopped.
+      await job.capture!.drain();
+      if (!canSendLive(job)) return;
+      clearTimeout(job.timer);
+      job.timer = window.setTimeout(() => stopJob(job, "Realtime transcription timed out. Try again."), 35_000);
+      insertFinal(job, await turn.finish());
+    } catch (error) {
+      stopJob(job, error instanceof RealtimeBrowserError ? error.message : "Couldn’t finish dictation. Try again.");
+    }
+  }
+  async function finishClip(job: Job) {
     clearTimeout(job.timer);
     update(job, "working");
     job.timer = window.setTimeout(() => stopJob(job, "Transcription timed out. Try a shorter clip."), 165_000);
@@ -97,27 +152,37 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
         method: "POST", credentials: "omit", redirect: "error", signal: job.abort.signal,
         headers: { Authorization: `Bearer ${token}`, "Content-Type": PCM_TYPE, [SOURCE_HEADER]: "browser" }, body,
       });
-      if (!response.ok) return stopJob(job, errors[response.status] ?? "Transcription failed. Try again.");
-      const result = await response.json() as { transcript?: unknown };
-      if (current.current !== job) return;
-      if (typeof result.transcript !== "string") return stopJob(job, "Transcription failed. Try again.");
-      const text = result.transcript.trim();
-      if (!text) return stopJob(job, "No speech recognized.");
-      editor.current.insert(text);
-      editor.current.focus();
-      stopJob(job);
+      if (!response.ok) {
+        if (response.status === 409) {
+          const status = await response.json().catch(() => null) as { code?: unknown } | null;
+          if (status?.code === "mode_changed") return stopJob(job, "Dictate mode changed. Start a new recording.");
+        }
+        return stopJob(job, errors[response.status] ?? "Transcription failed. Try again.");
+      }
+      const result = await response.json() as { transcript?: unknown } | null;
+      if (typeof result?.transcript !== "string") return stopJob(job, "Transcription failed. Try again.");
+      insertFinal(job, result.transcript);
     } catch {
       stopJob(job, "Couldn’t finish dictation. Try again.");
     }
   }
 
+  function canSendLive(job: Job) {
+    if (current.current !== job || job.abort.signal.aborted) return false;
+    if (document.hidden) stopJob(job, BACKGROUNDED);
+    else if (job.liveDeadline !== undefined && performance.now() >= job.liveDeadline) stopJob(job, LIMIT_REACHED);
+    return current.current === job;
+  }
+
   async function press() {
     const active = current.current;
     if (active) {
-      if (active.phase === "recording") void finish(active);
+      if (active.phase === "live") void finishLive(active, active.realtime!);
+      else if (active.phase === "recording") void finishClip(active);
       else stopJob(active);
       return;
     }
+    if (document.hidden) return;
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setNotice("Open Roam over HTTPS to use this microphone.");
       return;
@@ -130,32 +195,70 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
     current.current = job;
     setNotice("");
     update(job, "permission");
-    // A recording reaching its cap without an explicit Stop must never upload.
+    // A clip reaching its cap without explicit Stop must never upload. A live
+    // turn hitting the cap must not send any more audio or issue Stop.
     const reachedLimit = () => {
-      if (job.phase !== "working") stopJob(job, `Clip discarded. Stop within ${MAX_SECONDS} seconds to transcribe.`);
+      if (job.realtime || job.phase !== "working") stopJob(job, LIMIT_REACHED);
     };
     try {
-      job.capture = capture(job.abort.signal, reachedLimit, () => stopJob(job, "Microphone disconnected."));
-      await job.capture.ready;
+      const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);
+      if (!token) return stopJob(job, "Sign in again to dictate.");
+      const signal = job.abort.signal;
+      job.timer = window.setTimeout(() => stopJob(job, "Dictation setup timed out. Try again."), 20_000);
+      // Prepare the mic in the click for Safari, but don't attach the worklet
+      // to it until the authenticated mode (and, for live, relay readiness) is known.
+      job.capture = capture(signal, reachedLimit, () => stopJob(job, "Microphone disconnected."));
+      const [backend] = await Promise.all([readBackend(token, signal), job.capture.ready]);
       if (current.current !== job) return;
-      update(job, "recording");
+      if (document.hidden) return stopJob(job, BACKGROUNDED);
+      if (backend === "openai-realtime") {
+        update(job, "connecting");
+        const turn = await startRealtime(token, signal, (error) => stopJob(job, error.message));
+        if (!canSendLive(job)) return;
+        const convert = resampler(job.capture.rate);
+        job.realtime = turn;
+        job.liveDeadline = performance.now() + MAX_SECONDS * 1000;
+        job.capture.start((samples) => {
+          if (!canSendLive(job)) return;
+          const frame = pcm16(convert(samples));
+          if (canSendLive(job)) turn.send(frame);
+        });
+        update(job, "live");
+      } else {
+        job.capture.start();
+        update(job, "recording");
+      }
+      clearTimeout(job.timer);
       job.timer = window.setTimeout(reachedLimit, MAX_SECONDS * 1000);
     } catch (error) {
+      if (error instanceof DictateSettingsError || error instanceof RealtimeBrowserError) {
+        const message = error instanceof RealtimeBrowserError && error.status ? errors[error.status] ?? error.message : error.message;
+        return stopJob(job, message);
+      }
+      if (job.phase === "connecting" && !job.realtime) return stopJob(job, "Couldn’t connect to realtime dictation. Try again.");
       const name = error instanceof DOMException ? error.name : "";
       stopJob(job, name === "NotAllowedError" ? "Allow microphone access in your browser to dictate." :
         name === "NotFoundError" ? "No microphone found on this device." : "Couldn’t open this device’s microphone.");
     }
   }
 
-  const label = phase === "idle" ? phases.idle : phase === "recording" ? "Stop recording and transcribe" : "Cancel dictation";
+  const recording = isRecording(phase);
+  const label = phase === "idle" ? phases.idle : recording ? "Stop recording and transcribe" : "Cancel dictation";
   const status = notice || (phase === "idle" ? "" : phases[phase]);
   return (
     <span className={styles.control}>
       <span className={styles.status} role="status" aria-live="polite">{status}</span>
-      <IconButton aria-label={label} title={label} hierarchy="tertiary" type="button" data-dictate-phase={phase}
-        className={phase === "recording" ? styles.recording : undefined} onClick={() => void press()}>
+      <IconButton aria-label={label} title={label} hierarchy="tertiary" type="button" data-dictate-phase={recording ? "recording" : phase}
+        className={recording ? styles.recording : undefined} onClick={() => void press()}>
         <DictateIcon phase={phase} size={18} />
       </IconButton>
+      {phase === "live" && <IconButton aria-label="Cancel realtime dictation" title="Cancel realtime dictation"
+        hierarchy="tertiary" type="button" onClick={() => {
+          const job = current.current;
+          if (job?.phase === "live") stopJob(job);
+        }}>
+        <DictateIcon phase="working" size={18} />
+      </IconButton>}
     </span>
   );
 }
@@ -164,7 +267,7 @@ function DictateIcon({ phase = "idle", size = 24 }: { phase?: Phase; size?: numb
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       {phase === "idle" ? <><rect x="9" y="2.5" width="6" height="12.5" rx="3" /><path d="M5.5 10.5v1.75a6.5 6.5 0 0 0 13 0V10.5M12 18.75v3m-3 0h6" /></>
-        : phase === "recording" ? <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />
+        : isRecording(phase) ? <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />
         : <path d="m7 7 10 10M17 7 7 17" />}
     </svg>
   );

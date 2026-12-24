@@ -1,9 +1,10 @@
-export const OPENAI_MODELS = ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"] as const;
-export type OpenAIModel = (typeof OPENAI_MODELS)[number];
-export const DEFAULT_OPENAI_MODEL = OPENAI_MODELS[0];
+export const DEFAULT_OPENAI_MODEL = "gpt-transcribe";
+export const OPENAI_REALTIME_MODEL = "gpt-live-transcribe";
+export const BACKENDS = ["host", "openai", "openai-realtime", "meta"] as const;
+export type Backend = (typeof BACKENDS)[number];
 
-export function isOpenAIModel(value: unknown): value is OpenAIModel {
-  return OPENAI_MODELS.some((model) => model === value);
+export function isBackend(value: unknown): value is Backend {
+  return BACKENDS.some((backend) => backend === value);
 }
 
 export const MAX_PROMPT_LENGTH = 500;

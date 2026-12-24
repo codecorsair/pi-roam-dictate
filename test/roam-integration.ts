@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import type { IncomingMessage } from "node:http";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as ctx, until } from "@earendil-works/pi-roam/v1";
-import { OneThing, Things } from "@earendil-works/pi-roam/v1/server";
+import { OneThing, Things, WebSocket } from "@earendil-works/pi-roam/v1/server";
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { FileVaultKind } from "@earendil-works/pi-roam/v1/secrets";
 import { BROWSER_SKIP, DESKTOP, openPage, owner, person, PHONE, targetPath, testServer, type TestServer } from "@earendil-works/pi-roam/v1/testing";
 import { DictateSettingsKind } from "../settings.ts";
@@ -12,8 +14,8 @@ import { DictateSettingsKind } from "../settings.ts";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const openaiKey = "test-openai-key-not-a-credential";
 const metaKey = "test-meta.key+not/a~credential==";
-const original = { backend: "host", model: "gpt-4o-mini-transcribe", language: "", prompt: "" };
-const selection = { backend: "meta", model: "whisper-1", language: "fr", prompt: "Example vocabulary" };
+const original = { backend: "host", model: "gpt-transcribe", language: "", prompt: "" };
+const selection = { backend: "meta", model: "gpt-transcribe", language: "fr", prompt: "Example vocabulary" };
 
 function settingsBody(value: typeof selection): RequestInit {
   return { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
@@ -43,7 +45,7 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     const stranger = await person(server, { name: "Not the Pi owner" }, ctx);
     let ownerToken = server.token(by);
     const request = async (
-      route: "settings" | "key" | "meta-key" | "transcribe",
+      route: "settings" | "key" | "meta-key" | "transcribe" | "realtime-ticket",
       init: RequestInit = {},
       options: { token?: string | null; origin?: string; browser?: boolean } = {},
     ) => {
@@ -121,8 +123,74 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     const form = requests[0]?.body;
     assert.ok(form instanceof FormData);
     assert.equal(form.get("model"), openai.model);
-    assert.equal(form.get("language"), openai.language);
+    assert.equal(form.get("language"), null);
+    assert.deepEqual(form.getAll("languages[]"), [openai.language]);
     assert.equal(form.get("prompt"), openai.prompt);
+    assert.deepEqual(server.errors, []);
+  } finally {
+    await server.close(ctx);
+  }
+});
+
+test("Realtime requires opt-in, same-origin ownership, and one-use socket admission", { timeout: 25_000 }, async () => {
+  const server = await testServer({ plugins: [root] }, ctx);
+  try {
+    await waitForVault(server);
+    const by = await owner(server, ctx);
+    const stranger = await person(server, { name: "Not the Pi owner" }, ctx);
+    const { token } = await server.host.root(async (call) => (await call.get(SignIns, {})).issue({
+      person: by.person, name: by.name, provider: "dictate-test", subject: "owner", label: "test", kind: "browser",
+    }, call), ctx);
+    const origin = `http://127.0.0.1:${server.port}`;
+    const request = (path: string, init: RequestInit, authenticated = token, sourceOrigin = origin) => {
+      const headers = new Headers(init.headers);
+      headers.set("authorization", `Bearer ${authenticated}`);
+      headers.set("origin", sourceOrigin);
+      headers.set("x-dictate-source", "browser");
+      return fetch(`${origin}/x/jbcode.dictate/${path}`, { ...init, headers, signal: AbortSignal.timeout(5_000) });
+    };
+    const ticket = (auth = token, sourceOrigin = origin) => request("realtime-ticket", { method: "POST" }, auth, sourceOrigin);
+    const expectStatus = async (response: Response, status: number) => {
+      await response.body?.cancel();
+      assert.equal(response.status, status);
+    };
+    await expectStatus(await ticket(server.token(stranger)), 403);
+    await expectStatus(await ticket(token, "https://elsewhere.invalid"), 403);
+    await expectStatus(await ticket(), 409);
+    await expectStatus(await request("settings", settingsBody({ ...original, backend: "openai-realtime" })), 200);
+    await expectStatus(await request("transcribe", {
+      method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(4),
+    }), 409);
+    await expectStatus(await ticket(), 412);
+    await expectStatus(await request("key", keyBody(openaiKey)), 200);
+    const issued = await ticket();
+    assert.equal(issued.status, 200);
+    assert.equal(issued.headers.get("cache-control"), "no-store");
+    const { url } = await issued.json() as { url: string };
+    assert.match(url, /^\/x\/jbcode\.dictate\/realtime\?/);
+    assert.ok(!url.includes(token) && !url.includes(openaiKey));
+    // Change mode and remove the key before attaching. This exercises stale tickets with no OpenAI socket or audio.
+    await expectStatus(await request("settings", settingsBody(original)), 200);
+    await expectStatus(await request("key", { method: "DELETE" }), 200);
+    const address = new URL(url, origin);
+    address.protocol = "ws:";
+    const received = await new Promise<unknown>((resolve, reject) => {
+      const socket = new WebSocket(address, { origin, handshakeTimeout: 3_000 });
+      const timeout = setTimeout(() => { socket.terminate(); reject(new Error("No reply to stale ticket")); }, 4_000);
+      socket.on("error", reject);
+      socket.once("message", (data: Buffer) => {
+        try { resolve(JSON.parse(data.toString())); } catch (error) { reject(error); }
+      });
+      socket.once("close", () => { clearTimeout(timeout); reject(new Error("Socket closed without a reply")); });
+    });
+    assert.deepEqual(received, { type: "error", code: "mode_changed" });
+    const replay = await new Promise<number>((resolve, reject) => {
+      const socket = new WebSocket(address, { origin, handshakeTimeout: 3_000 });
+      socket.on("error", reject);
+      socket.once("open", () => { socket.terminate(); reject(new Error("Ticket replay admitted")); });
+      socket.once("unexpected-response", (_req: unknown, response: IncomingMessage) => { response.resume(); resolve(response.statusCode ?? 0); });
+    });
+    assert.equal(replay, 401);
     assert.deepEqual(server.errors, []);
   } finally {
     await server.close(ctx);
@@ -144,7 +212,7 @@ test("Dictate preferences and both credential controls work at desktop and phone
     const keyForm = (provider: string) => `${form} form[aria-label="${provider} API key"]`;
     const password = (provider: string) => `${keyForm(provider)} input[type=password]`;
     const see = (text: string) => browser.wait(`document.querySelector('${form}')?.textContent.includes(${JSON.stringify(text)})`);
-    await see("gpt-4o-mini-transcribe");
+    await see("gpt-transcribe");
     assert.equal(await browser.evaluate("innerWidth"), DESKTOP.width);
     const picker = async (name: string) => {
       const id = await browser.evaluate<string | null>(`Array.from(document.querySelectorAll('${form} label'))
@@ -152,10 +220,8 @@ test("Dictate preferences and both credential controls work at desktop and phone
       assert.ok(id, `${name} has a labeled control`);
       return `[id=${JSON.stringify(id)}]`;
     };
-    for (const [name, value] of [["Transcription backend", "meta"], ["OpenAI model", "whisper-1"]]) {
-      await browser.click(await picker(name));
-      await browser.click(`[data-pick-option="${value}"]`);
-    }
+    await browser.click(await picker("Transcription backend"));
+    await browser.click('[data-pick-option="openai-realtime"]');
     await browser.click(`${form} form[aria-label="Transcription settings"] button[type=submit]`);
     await see("Dictate settings saved.");
     await waitForVault(page.server);
@@ -165,10 +231,10 @@ test("Dictate preferences and both credential controls work at desktop and phone
 
     await browser.size(PHONE);
     await page.open(path);
-    await see("whisper-1");
+    await see("gpt-transcribe");
     assert.equal(await browser.evaluate("innerWidth"), PHONE.width);
     const backend = await picker("Transcription backend");
-    assert.equal(await browser.evaluate(`document.querySelector('${backend}')?.textContent.trim()`), "Meta");
+    assert.equal(await browser.evaluate(`document.querySelector('${backend}')?.textContent.trim()`), "OpenAI Realtime");
     for (const provider of ["OpenAI", "Meta"]) {
       assert.equal(await browser.evaluate(`(() => {
         const input = document.querySelector('${password(provider)}');

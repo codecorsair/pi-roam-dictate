@@ -1,6 +1,6 @@
 # Dictate
 
-Use the microphone beside Send. Click once to start recording, then click the stop square to transcribe. Review the inserted text in the draft and send it yourself. Click Stop within 60 seconds: if the limit is reached without a Stop press, the clip is discarded without uploading. During transcription, the × discards the result. Leaving the composer cancels the current operation; backgrounding the page during recording discards the clip.
+Use the microphone beside Send. Click once to start recording, then click the stop square to transcribe. Review the inserted text in the draft and send it yourself. Click Stop within 60 seconds: if the limit is reached without a Stop press, no transcript is inserted. Clip modes send no audio before Stop; the optional Realtime mode sends it during capture. During transcription, the × discards the result. Leaving the composer cancels the current operation; backgrounding the page during recording discards the clip.
 
 ## Setup
 
@@ -8,11 +8,15 @@ Use the microphone beside Send. Click once to start recording, then click the st
 2. Sign in to Roam as its owner. In Coding, open **Settings → Things → Dictate** and choose a transcription backend below.
 3. Reload existing Roam tabs and allow microphone access when prompted. Use your normal HTTPS Roam address on a phone or `http://localhost` / `http://127.0.0.1` on the host. Your browser needs Web Audio and AudioWorklet.
 
-### OpenAI (no host service or local model)
+### OpenAI (clip upload)
 
-In Dictate settings, save a dedicated OpenAI API key, select **OpenAI**, choose a model, and click **Save settings**. Choose `gpt-4o-mini-transcribe` (default), `gpt-4o-transcribe`, or `whisper-1`. Optionally set a two-letter language code (blank detects the language) and vocabulary hints such as names or technical terms. You can replace or remove the key without changing the backend. OpenAI mode never falls back to the host service.
+Save a dedicated OpenAI API key, select **OpenAI**, and click **Save settings**. Dictate uses `gpt-transcribe` for clips; it replaces the retiring `gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, and `whisper-1` choices without changing your backend, key, or transcription hints. Set an optional two-letter language hint and context for names or technical terms. The clip is sent to OpenAI only after you click Stop.
 
-Roam encrypts the key through its active vault and uses it on the server only. Dictate does not reuse Roam's chat model credentials. When you click Stop, the server sends the clip and any configured vocabulary hints to OpenAI's Audio Transcriptions API using your selected model. OpenAI's billing and data policies apply. Dictate does not write a recording to disk. If you remove the key, OpenAI dictation stops working until you save a new one or explicitly switch backends.
+### OpenAI Realtime (opt-in)
+
+Select **OpenAI Realtime** and click **Save settings** to use `gpt-live-transcribe`. Roam streams microphone audio to OpenAI while you record and asks for the final transcript when you press Stop. No partial text is written to the draft. Cancel stops the stream and discards the result, but cannot recall audio already sent. Switch back to **OpenAI** to send audio only after Stop.
+
+Both OpenAI modes share the same dedicated key, stored in Roam’s vault and used only on the Roam server. Your chat model credentials are not reused. OpenAI billing and data policies apply. The key’s project must support the selected model. Roam does not save clips to disk or automatically fall back to another mode or provider.
 
 ### Meta (no host service or local model)
 

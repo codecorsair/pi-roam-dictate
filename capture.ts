@@ -11,7 +11,10 @@ export function pcm16(samples: Float32Array): ArrayBuffer {
 }
 
 export type Capture = {
+  readonly rate: number;
   readonly ready: Promise<void>;
+  readonly start: (onSamples?: (samples: Float32Array) => void) => void;
+  readonly drain: () => Promise<void>;
   readonly finish: () => Promise<ArrayBuffer>;
 };
 
@@ -26,17 +29,28 @@ export function capture(signal: AbortSignal, full: () => void, lost: () => void)
   const limit = Math.floor(audio.sampleRate * MAX_SECONDS);
   let ended = false;
   let stopping = false;
+  let closing = false;
   let flush: (() => void) | undefined;
 
   function release() {
     if (node) {
       node.port.onmessage = null;
+      node.onprocessorerror = null;
       node.port.close();
       node.disconnect();
+      node = undefined;
     }
     source?.disconnect();
-    stream?.getTracks().forEach((track) => track.stop());
-    if (audio.state !== "closed") void audio.close().catch(() => undefined);
+    source = undefined;
+    stream?.getTracks().forEach((track) => {
+      track.removeEventListener("ended", lost);
+      track.stop();
+    });
+    stream = undefined;
+    if (!closing && audio.state !== "closed") {
+      closing = true;
+      void audio.close().catch(() => undefined);
+    }
   }
   function abort() {
     release();
@@ -49,35 +63,18 @@ export function capture(signal: AbortSignal, full: () => void, lost: () => void)
     stream = obtained;
     if (signal.aborted) release(); // Cancelling the UI cannot dismiss a browser permission prompt.
     signal.throwIfAborted();
+    for (const track of obtained.getAudioTracks()) track.addEventListener("ended", lost, { once: true });
   });
   const ready = Promise.all([audio.resume(), mic]).then(async () => {
     signal.throwIfAborted();
     await audio.audioWorklet.addModule(CAPTURE_PROCESSOR);
     signal.throwIfAborted();
-    source = audio.createMediaStreamSource(stream!);
-    node = new AudioWorkletNode(audio, CAPTURE_NAME, { channelCount: 1, channelCountMode: "explicit" });
-    node.port.onmessage = ({ data }: MessageEvent<unknown>) => {
-      if (data === "end") {
-        ended = true;
-        flush?.();
-        if (!stopping) full();
-      } else if (data instanceof Float32Array && count + data.length <= limit) {
-        samples.push(data);
-        count += data.length;
-      }
-    };
-    node.onprocessorerror = lost;
-    for (const track of stream!.getAudioTracks()) track.addEventListener("ended", lost, { once: true });
-    // The processor never writes into its output buffer: no live microphone playback.
-    source.connect(node).connect(audio.destination);
   });
 
-  return {
-    ready,
-    finish: async () => {
-      await ready;
-      signal.throwIfAborted();
-      stopping = true;
+  async function drain() {
+    signal.throwIfAborted();
+    stopping = true;
+    try {
       if (!ended) {
         // Stop the physical mic immediately; flush the processor's already captured tail.
         stream?.getTracks().forEach((track) => track.stop());
@@ -90,8 +87,42 @@ export function capture(signal: AbortSignal, full: () => void, lost: () => void)
           node!.port.postMessage("stop");
         });
       }
+    } finally {
       release();
+      flush = undefined;
+    }
+    signal.throwIfAborted();
+  }
+
+  return {
+    ready,
+    rate: audio.sampleRate,
+    start: (onSamples) => {
       signal.throwIfAborted();
+      source = audio.createMediaStreamSource(stream!);
+      node = new AudioWorkletNode(audio, CAPTURE_NAME, { channelCount: 1, channelCountMode: "explicit" });
+      node.port.onmessage = ({ data }: MessageEvent<unknown>) => {
+        if (signal.aborted) return;
+        if (data === "end") {
+          ended = true;
+          flush?.();
+          if (!stopping) full();
+        } else if (data instanceof Float32Array && count + data.length <= limit) {
+          count += data.length;
+          if (onSamples) {
+            // Do not send the last frame of a turn that reached the worklet's sample cap.
+            if (count >= limit) full();
+            else onSamples(data);
+          } else samples.push(data);
+        }
+      };
+      node.onprocessorerror = lost;
+      // The processor never writes into its output buffer: no live microphone playback.
+      source.connect(node).connect(audio.destination);
+    },
+    drain,
+    finish: async () => {
+      await drain();
       if (count === 0) return new ArrayBuffer(0);
       const input = new AudioBuffer({ numberOfChannels: 1, length: count, sampleRate: audio.sampleRate });
       const mono = input.getChannelData(0);

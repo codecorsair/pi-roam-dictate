@@ -4,6 +4,7 @@ import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { DictateFailure, transcribe } from "./bridge.ts";
 import { CAPTURE_PROCESSOR, MAX_BYTES, PCM_TYPE, TRANSCRIBE } from "./shared.ts";
 import { processor } from "./processor.ts";
+import { makeRealtimeServer } from "./realtime-server.ts";
 import { transcribeMeta } from "./meta.ts";
 import { transcribeOpenAI } from "./openai.ts";
 import { browserSource, codeResponse as response, isOwner, selection, serveSettings } from "./settings-server.ts";
@@ -11,12 +12,21 @@ import { browserSource, codeResponse as response, isOwner, selection, serveSetti
 const noStore = { "Cache-Control": "no-store" };
 
 export default defineFacet((host, self) => {
-  const settings = serveSettings(host);
   let busy = false;
+  function acquire(): (() => void) | undefined {
+    if (busy) return;
+    busy = true;
+    return () => { busy = false; };
+  }
+  const realtime = makeRealtimeServer({ browserSource, acquire });
+  const settings = serveSettings(host, realtime.invalidate);
   self.contribute(Http, {
+    sockets: realtime.sockets,
+    maxPayload: realtime.maxPayload,
     scripts: [CAPTURE_PROCESSOR],
     routes: {
       ...settings,
+      ...realtime.routes,
       [`GET ${CAPTURE_PROCESSOR}`]: {
         // Static code only: AudioWorklet.addModule cannot attach Roam’s Authorization header.
         public: true,
@@ -28,8 +38,8 @@ export default defineFacet((host, self) => {
       [`POST ${TRANSCRIBE}`]: {
         handler: async (request, ctx) => {
           if (!isBrowserUpload(request) || !(await isOwner(ctx))) return response(403, "forbidden");
-          if (busy) return response(409, "busy");
-          busy = true;
+          const release = acquire();
+          if (!release) return response(409, "busy");
           try {
             const pieces: Uint8Array[] = [];
             for await (const piece of request.body(MAX_BYTES)) pieces.push(piece);
@@ -39,7 +49,8 @@ export default defineFacet((host, self) => {
             const current = await selection(ctx);
             if (!current) return response(503, "unavailable");
             const signal = ctx.abortSignal ?? new AbortController().signal;
-            const { backend, model, language, prompt, token, removing, metaToken, metaRemoving } = current.selected;
+            const { backend, language, prompt, token, removing, metaToken, metaRemoving } = current.selected;
+            if (backend === "openai-realtime") return response(409, "mode_changed");
             let transcript: string;
             if (backend !== "host") {
               const activeToken = backend === "meta" ? metaToken : token;
@@ -49,7 +60,7 @@ export default defineFacet((host, self) => {
                 const secrets = await ctx.get(Secrets, {});
                 transcript = await withSecret(secrets, { thing: current.thing, token: activeToken },
                   (bytes) => backend === "meta" ? transcribeMeta(bytes, clip, signal)
-                    : transcribeOpenAI(bytes, clip, signal, { model, language, prompt }), ctx);
+                    : transcribeOpenAI(bytes, clip, signal, { language, prompt }), ctx);
               } catch (error) {
                 if (error instanceof DictateFailure) throw error;
                 return response(424, `${backend}_key_unavailable`);
@@ -65,7 +76,7 @@ export default defineFacet((host, self) => {
             if (!(error instanceof DictateFailure)) throw error; // Body length/transport errors belong to Roam.
             return response({ unavailable: 503, busy: 409, timeout: 504, failed: 502 }[error.code], error.code);
           } finally {
-            busy = false;
+            release();
           }
         },
       },

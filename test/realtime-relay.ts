@@ -1,0 +1,221 @@
+// SDK-only, but uses fake browser/provider sockets and no credentials or network.
+// From roam-plugins/dictate: node --import @earendil-works/pi-roam/v1/testing/register --test test/realtime-relay.ts
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { test } from "node:test";
+import { type Context, type Ctx } from "@earendil-works/pi-roam/v1";
+import { type HttpRequest, OneThing, OwnerAccess, type WebSocketHandle } from "@earendil-works/pi-roam/v1/server";
+import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { makeRealtimeServer } from "../realtime-server.ts";
+import { MAX_BYTES, REALTIME_FRAME_BYTES, REALTIME_SOCKET, REALTIME_TICKET } from "../shared.ts";
+
+class Peer extends EventEmitter {
+  OPEN = 1;
+  readyState = this.OPEN;
+  bufferedAmount = 0;
+  sent: { type: string }[] = [];
+  terminations = 0;
+
+  send(text: string) {
+    const event = JSON.parse(text);
+    this.sent.push(event);
+    this.emit(event.type);
+  }
+  close() {
+    this.readyState = 3;
+    this.emit("close");
+  }
+  terminate() { this.terminations++; this.close(); }
+  pcm(bytes: number) { this.emit("message", Buffer.alloc(bytes), true); }
+  peer(event: object) { this.emit("message", Buffer.from(JSON.stringify(event)), false); }
+}
+
+const secret = "fake-provider-key";
+const origin = "https://dictate.example.invalid";
+async function start({ acquire = true, sentOrigin = origin, forged = false } = {}) {
+  const browser = new Peer();
+  const provider = new Peer();
+  const root = new AbortController();
+  const key = Buffer.from(secret);
+  const opened = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const signIn = "test-sign-in";
+  const query = new URLSearchParams({ "pi-roam-token": "fixture-ticket-issued-for-this-socket" });
+  const state = { signedIn: true, owner: true, acquireCount: 0, releaseCount: 0, watchesClosed: 0 };
+  browser.once("ready", ready.resolve);
+  const current = { backend: "openai-realtime", token: "vault-reference", removing: false, language: "", prompt: "" };
+  const ctx = {
+    principal: { kind: "person", name: "Test owner", person: "person-test", signIn },
+    abortSignal: root.signal,
+    value: () => undefined,
+    get: async (contract: unknown) => {
+      if (contract === OneThing) return { thing: { value: "test-settings" } };
+      if (contract === OwnerAccess) return { owner: {
+        get value() { return state.owner; },
+        watch: async ({ abortSignal }: Context) => ({
+          value: state.owner, start: () => {},
+          closed: new Promise<void>((resolve) => abortSignal!.addEventListener("abort", () => { state.watchesClosed++; resolve(); }, { once: true })),
+        }),
+      } };
+      if (contract === SignIns) return {
+        urlToken: async () => ({ url: `${REALTIME_SOCKET}?${query}` }),
+        rows: { ofPersonByLastUse: { page: async () => ({ items: state.signedIn ? [{ signIn }] : [] }) } },
+      };
+      if (contract === Secrets) return { get: async () => key };
+      return { read: async () => current }; // Dictate's private settings store.
+    },
+  } as unknown as Ctx;
+  const { invalidate, routes, sockets, maxPayload } = makeRealtimeServer({
+    browserSource: () => true,
+    acquire: () => {
+      state.acquireCount++;
+      return acquire ? () => { state.releaseCount++; } : undefined;
+    },
+    createSocket: (url, options) => {
+      assert.equal(url, "wss://api.openai.com/v1/realtime?intent=transcription");
+      assert.equal(options.headers.Authorization, `Bearer ${secret}`);
+      assert.equal(options.followRedirects, false);
+      opened.resolve();
+      return provider;
+    },
+  });
+  assert.equal(maxPayload, REALTIME_FRAME_BYTES);
+  if (!forged) {
+    const ticket = await routes[`POST ${REALTIME_TICKET}`]!.handler({ origin, headers: new Headers({ origin }) } as HttpRequest, ctx);
+    assert.equal(ticket.kind, "json");
+    assert.equal(ticket.status ?? 200, 200);
+  }
+  return { browser, provider, root, state, waitReady, providerFinal, invalidate, attach: () => sockets[REALTIME_SOCKET]!(browser as unknown as WebSocketHandle, {
+    origin, query, headers: new Headers({ origin: sentOrigin }),
+  } as HttpRequest, ctx) };
+
+  async function waitReady() {
+    await opened.promise;
+    provider.peer({ type: "session.created" });
+    provider.peer({ type: "session.updated" });
+    await ready.promise;
+    assert.ok(key.every((byte) => byte === 0), "withSecret wipes the key before ready");
+  }
+  function providerFinal() {
+    provider.peer({ type: "input_audio_buffer.committed", item_id: "item-1" });
+    provider.peer({ type: "conversation.item.input_audio_transcription.completed", item_id: "item-1", content_index: 0, transcript: "Dictated text." });
+  }
+}
+
+function assertClean(f: Awaited<ReturnType<typeof start>>) {
+  assert.equal(f.provider.terminations, 1);
+  assert.equal(f.state.watchesClosed, 1);
+  assert.equal(f.state.releaseCount, 1);
+  assert.equal(f.browser.listenerCount("message"), 0);
+}
+
+test("relays PCM and one final only after Stop; cleans up the watch, sockets and lock", { timeout: 2_000 }, async () => {
+  const f = await start();
+  const fDone = f.attach();
+  await f.waitReady();
+  f.browser.pcm(4);
+  f.browser.peer({ type: "stop" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  f.providerFinal();
+  await fDone;
+  assert.deepEqual(f.provider.sent.map(({ type }) => type), ["session.update", "input_audio_buffer.append", "input_audio_buffer.commit"]);
+  assert.deepEqual(f.browser.sent, [{ type: "ready" }, { type: "final", transcript: "Dictated text." }]);
+  assertClean(f);
+});
+
+test("refuses wrong origin, a competing clip, and PCM arriving before ready", { timeout: 2_000 }, async () => {
+  const crossOrigin = await start({ sentOrigin: "https://elsewhere.example.invalid" });
+  const crossOriginDone = crossOrigin.attach();
+  await crossOriginDone;
+  assert.deepEqual(crossOrigin.browser.sent, [{ type: "error", code: "forbidden" }]);
+  assert.equal(crossOrigin.state.acquireCount, 0);
+  const competing = await start({ acquire: false });
+  const competingDone = competing.attach();
+  await competingDone;
+  assert.deepEqual(competing.browser.sent, [{ type: "error", code: "busy" }]);
+  assert.equal(competing.state.releaseCount, 0);
+  const tooSoon = await start();
+  const tooSoonDone = tooSoon.attach();
+  tooSoon.browser.pcm(4);
+  await tooSoonDone;
+  assert.deepEqual(tooSoon.browser.sent, [{ type: "error", code: "invalid_protocol" }]);
+  assert.equal(tooSoon.state.acquireCount, 0);
+});
+
+test("validates the PCM budget and exact Stop frame without committing invalid audio", { timeout: 2_000 }, async () => {
+  for (const [send, code] of [
+    [(browser: Peer) => browser.pcm(1), "invalid_audio"],
+    [(browser: Peer) => browser.pcm(REALTIME_FRAME_BYTES + 2), "invalid_audio"],
+    [(browser: Peer) => {
+      for (let bytes = MAX_BYTES; bytes > 0; bytes -= REALTIME_FRAME_BYTES) browser.pcm(Math.min(bytes, REALTIME_FRAME_BYTES));
+      browser.pcm(2);
+    }, "invalid_audio"],
+    [(browser: Peer) => browser.peer({ type: "stop", extra: true }), "invalid_protocol"],
+    [(browser: Peer) => browser.peer({ type: "stop" }), "invalid_audio"],
+  ] as const) {
+    const f = await start();
+    const fDone = f.attach();
+    await f.waitReady();
+    send(f.browser);
+    await fDone;
+    assert.deepEqual(f.browser.sent, [{ type: "ready" }, { type: "error", code }]);
+    assert.ok(!f.provider.sent.some(({ type }) => type === "input_audio_buffer.commit"));
+    assertClean(f);
+  }
+});
+
+test("a revoked sign-in can't receive a final, and context abort silently cancels", { timeout: 2_000 }, async () => {
+  const revoked = await start();
+  const revokedDone = revoked.attach();
+  await revoked.waitReady();
+  revoked.browser.pcm(4);
+  revoked.state.signedIn = false;
+  revoked.browser.peer({ type: "stop" });
+  revoked.providerFinal();
+  await revokedDone;
+  assert.deepEqual(revoked.browser.sent, [{ type: "ready" }, { type: "error", code: "forbidden" }]);
+  assert.ok(!revoked.provider.sent.some(({ type }) => type === "input_audio_buffer.commit"));
+  assertClean(revoked);
+  const disconnected = await start();
+  const disconnectedDone = disconnected.attach();
+  await disconnected.waitReady();
+  disconnected.root.abort();
+  await disconnectedDone;
+  assert.deepEqual(disconnected.browser.sent, [{ type: "ready" }]);
+  assertClean(disconnected);
+});
+
+test("the relay tears down a revoked sign-in even without further WebSocket traffic", { timeout: 3_000 }, async () => {
+  const f = await start();
+  const fDone = f.attach();
+  await f.waitReady();
+  f.state.signedIn = false;
+  await fDone;
+  assert.deepEqual(f.browser.sent, [{ type: "ready" }, { type: "error", code: "forbidden" }]);
+  assertClean(f);
+});
+
+
+test("rejects an authenticated owner with a fabricated token that the ticket route never issued", async () => {
+  const forged = await start({ forged: true });
+  await forged.attach();
+  assert.deepEqual(forged.browser.sent, [{ type: "error", code: "forbidden" }]);
+  assert.equal(forged.state.acquireCount, 0);
+});
+
+
+test("mode or credential invalidation stops forwarding immediately, before another poll or commit", async () => {
+  for (const code of ["mode_changed", "openai_key_unavailable"] as const) {
+    const f = await start();
+    const done = f.attach();
+    await f.waitReady();
+    f.invalidate(code);
+    f.browser.pcm(4);
+    f.browser.peer({ type: "stop" });
+    await done;
+    assert.deepEqual(f.browser.sent, [{ type: "ready" }, { type: "error", code }]);
+    assert.deepEqual(f.provider.sent.map(({ type }) => type), ["session.update"]);
+    assertClean(f);
+  }
+});

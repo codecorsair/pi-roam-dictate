@@ -2,19 +2,19 @@ import { bool, type Context, type Ctx, type FacetHost, method, obj, oneOf, type 
 import { callerKey, type HttpRequest, type HttpResponse, OneThing, OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { removeCredential } from "./credential-removal.ts";
-import { DEFAULT_OPENAI_MODEL, isLanguage, isOpenAIModel, OPENAI_MODELS } from "./preferences.ts";
+import { BACKENDS, DEFAULT_OPENAI_MODEL, isBackend, isLanguage } from "./preferences.ts";
 import { dictatePlugin } from "./plugin.ts";
 import { DictateSettingsKind } from "./settings.ts";
 import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
 const fields = {
-  backend: oneOf("host", "openai", "meta"), model: oneOf(...OPENAI_MODELS),
+  backend: oneOf(...BACKENDS), model: oneOf(DEFAULT_OPENAI_MODEL),
   language: str({ max: 2 }), prompt: str({ max: MAX_PROMPT_LENGTH }),
   token: str(), removing: bool(), metaToken: str(), metaRemoving: bool(),
 };
 const rows = dictatePlugin.table("settings", { version: 1, columns: { thing: ThingId, backend: str<Settings["backend"]>(), language: str(), prompt: str(), token: str(), removing: bool() }, key: ["thing"] });
-// Leave the installed v1 table intact; absent provider rows use the original model and no Meta credential.
-const providers = dictatePlugin.table("provider-settings", { version: 1, columns: { thing: ThingId, model: str<Settings["model"]>(), metaToken: str(), metaRemoving: bool() }, key: ["thing"] });
+// Leave the installed v1 table intact; old stored clip model IDs are deliberately replaced on read.
+const providers = dictatePlugin.table("provider-settings", { version: 1, columns: { thing: ThingId, model: str(), metaToken: str(), metaRemoving: bool() }, key: ["thing"] });
 const defaults: Selection = { backend: "host", model: DEFAULT_OPENAI_MODEL, language: "", prompt: "", token: "", removing: false, metaToken: "", metaRemoving: false };
 const Store = dictatePlugin.local("settings-store", {
   version: 1,
@@ -71,13 +71,15 @@ function status({ backend, model, language, prompt, token, removing, metaToken, 
 function settingsOf(input: unknown): Settings | undefined {
   if (!input || typeof input !== "object" || !("backend" in input) || !("language" in input) || !("prompt" in input) || !("model" in input)) return;
   const { backend, model, language, prompt } = input;
-  if (Object.keys(input).length !== 4 || (backend !== "openai" && backend !== "host" && backend !== "meta") ||
-      !isOpenAIModel(model) || typeof language !== "string" || !isLanguage(language) ||
+  if (Object.keys(input).length !== 4 || !isBackend(backend) ||
+      model !== DEFAULT_OPENAI_MODEL || typeof language !== "string" || !isLanguage(language) ||
       typeof prompt !== "string" || prompt.length > MAX_PROMPT_LENGTH || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(prompt)) return;
   return { backend, model, language, prompt };
 }
 
-export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
+export function serveSettings(
+  host: FacetHost<PiRoamPrincipal>, invalidateRealtime: (code: "mode_changed" | "openai_key_unavailable") => void,
+) {
   thingServer(host, DictateSettingsKind, { implement: () => ({}) });
   host.serve(Store, (_params, self) => {
     const table = self.table(rows);
@@ -88,7 +90,7 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
       return {
         backend: row?.backend ?? defaults.backend, language: row?.language ?? "", prompt: row?.prompt ?? "",
         token: row?.token ?? "", removing: row?.removing ?? false,
-        model: provider?.model ?? DEFAULT_OPENAI_MODEL, metaToken: provider?.metaToken ?? "", metaRemoving: provider?.metaRemoving ?? false,
+        model: DEFAULT_OPENAI_MODEL, metaToken: provider?.metaToken ?? "", metaRemoving: provider?.metaRemoving ?? false,
       };
     }, ctx);
     const active = self.get(OneThing, { kind: DictateSettingsKind.name });
@@ -133,6 +135,7 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
         const value = { ...current.selected, ...settings };
         await current.store.write({ thing: current.thing, ...value }, ctx);
+        if (current.selected.backend === "openai-realtime" && value.backend !== "openai-realtime") invalidateRealtime("mode_changed");
         return status(value);
       }
       const meta = request.path === META_KEY;
@@ -144,7 +147,10 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
         const removed = withCredential(selected, meta, { token: "", removing: false });
         await removeCredential(credentialFor(selected, meta),
-          (value) => store.write({ thing, ...withCredential(selected, meta, value) }, ctx),
+          async (value) => {
+            await store.write({ thing, ...withCredential(selected, meta, value) }, ctx);
+            if (!meta) invalidateRealtime("openai_key_unavailable");
+          },
           () => secrets.keepOnly({ thing, tokens: retainedTokens(removed) }, ctx));
         return status(removed);
       }
@@ -166,6 +172,7 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
         const token = await secrets.put({ thing, value: bytes }, ctx);
         const value = withCredential(selected, meta, { token, removing: false });
         await store.write({ thing, ...value }, ctx);
+        if (!meta) invalidateRealtime("openai_key_unavailable");
         await secrets.keepOnly({ thing, tokens: retainedTokens(value) }, ctx);
         return status(value);
       } finally {

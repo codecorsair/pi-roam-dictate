@@ -2,7 +2,7 @@ import { Button, Field, Input, Separator, Stack, Text, TextArea } from "@earendi
 import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { ErrorLine, PickRow, RowHeading, RowList, RowNote, useMe, type ThingSettingsProps } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { isLanguage, isOpenAIModel, OPENAI_MODELS } from "./preferences.ts";
+import { DEFAULT_OPENAI_MODEL, isBackend, isLanguage, OPENAI_REALTIME_MODEL } from "./preferences.ts";
 import type { DictateSettingsKind } from "./settings.ts";
 import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
@@ -16,9 +16,9 @@ const credentials = {
 const backends = [
   { value: "host", label: "Host service" },
   { value: "openai", label: "OpenAI" },
+  { value: "openai-realtime", label: "OpenAI Realtime" },
   { value: "meta", label: "Meta" },
 ] as const;
-const openAIModels = OPENAI_MODELS.map((model) => ({ value: model, label: model }));
 
 export function DictateSettings({ thing, readOnly }: ThingSettingsProps<typeof DictateSettingsKind>) {
   const me = useMe();
@@ -40,8 +40,7 @@ async function request(route: string, signal: AbortSignal, init: RequestInit = {
   if (response.status === 403) throw new SettingsRequestError("Only the Pi owner can manage Dictate settings.");
   if (!response.ok) throw new Error("Dictate request failed.");
   const data: Partial<SettingsStatus> | null = await response.json();
-  if (!data || (data.backend !== "host" && data.backend !== "openai" && data.backend !== "meta") ||
-      typeof data.model !== "string" || !isOpenAIModel(data.model) ||
+  if (!data || !isBackend(data.backend) || data.model !== DEFAULT_OPENAI_MODEL ||
       typeof data.language !== "string" || typeof data.prompt !== "string" ||
       typeof data.hasKey !== "boolean" || typeof data.removalPending !== "boolean" ||
       typeof data.metaHasKey !== "boolean" || typeof data.metaRemovalPending !== "boolean") {
@@ -126,7 +125,7 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
   }
 
   const { backend, model, language, prompt } = { ...saved, ...draft };
-  const dirty = backend !== saved.backend || model !== saved.model || language !== saved.language || prompt !== saved.prompt;
+  const dirty = backend !== saved.backend || language !== saved.language || prompt !== saved.prompt;
   const invalidLanguage = !isLanguage(language);
   const disabled = readOnly || pending !== undefined;
 
@@ -227,17 +226,10 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
           <RowNote>Host service uses the Pi host’s pi-dictate configuration.</RowNote>
           <Separator />
           <RowHeading>OpenAI</RowHeading>
-          <RowNote>When selected, recordings are sent to OpenAI and billed to the account tied to your API key.</RowNote>
-          <RowList>
-            <PickRow<Settings["model"]>
-              label="OpenAI model"
-              options={openAIModels}
-              value={model}
-              presentation="dropdown"
-              pending={pending !== undefined}
-              {...(readOnly ? {} : { onPick: (value) => update({ model: value }) })}
-            />
-          </RowList>
+          <RowNote>OpenAI uses {DEFAULT_OPENAI_MODEL} and sends audio only after you press Stop.</RowNote>
+          <RowNote>
+            OpenAI Realtime uses {OPENAI_REALTIME_MODEL} and sends audio as you speak. Cancel discards the result but cannot recall audio already sent. Both modes use the same saved key.
+          </RowNote>
           <Field.Root invalid={invalidLanguage}>
             <Field.Label>OpenAI language (optional)</Field.Label>
             <Input value={language} onValueChange={(value) => update({ language: value })} readOnly={disabled}
@@ -246,10 +238,10 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
             {invalidLanguage ? <Field.Error match>Enter a valid ISO 639-1 code, like en or fr.</Field.Error> : null}
           </Field.Root>
           <Field.Root>
-            <Field.Label>OpenAI vocabulary hints (optional)</Field.Label>
+            <Field.Label>OpenAI transcription context (optional)</Field.Label>
             <TextArea rows={3} value={prompt} onValueChange={(value) => update({ prompt: value })}
               readOnly={disabled} maxLength={MAX_PROMPT_LENGTH} />
-            <Field.Description>Add names or technical terms OpenAI should expect, up to {MAX_PROMPT_LENGTH} characters. Only applies to OpenAI.</Field.Description>
+            <Field.Description>Describe the recording or include names and terms to guide transcription, up to {MAX_PROMPT_LENGTH} characters. Only applies to OpenAI.</Field.Description>
           </Field.Root>
           {readOnly ? null : (
             <Stack align="start">
