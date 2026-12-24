@@ -4,5 +4,9 @@
   "version": "0.1.0",
   "title": "Dictate",
   "description": "Dictate into the composer with your browser microphone and the host's pi-dictate service.",
-  "requires": ["pi.transcript", "pi.sign-in"]
+  "requires": [
+    "pi.transcript",
+    "pi.sign-in",
+    "pi.secrets"
+  ]
 }

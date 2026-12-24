@@ -1,13 +1,20 @@
 import { IconButton } from "@earendil-works/elanor-react";
-import { defineFacet, PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
-import { useMe } from "@earendil-works/pi-roam/v1/web";
+import { defineFacet, PAGE_SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
+import { KeyIcon, thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
 import { capture, type Capture } from "./capture.ts";
 import { MAX_SECONDS, PCM_TYPE, SOURCE_HEADER, TRANSCRIBE } from "./shared.ts";
 import styles from "./web.module.css";
+import { DictateSettingsKind, messages } from "./settings.ts";
+import { DictateSettings } from "./settings-web.tsx";
 
 export default defineFacet((_host, self) => {
+  self.contribute(Translations, messages.translations);
+  thingPage(self, DictateSettingsKind, {
+    title: messages.message("settings"), icon: KeyIcon, views: [], configuration: true,
+    settings: { component: DictateSettings },
+  });
   composerPart(self, { slot: "controls", part: "jbcode.dictate.mic", component: OwnerControl });
 });
 
@@ -30,8 +37,10 @@ const errors: Record<number, string> = {
   401: "Sign in again to dictate.",
   403: "Dictation is available only to the Pi owner.",
   409: "Dictate is busy. Try again in a moment.",
+  412: "Save an OpenAI API key in Settings → Things → Dictate.",
   413: "That recording was too long.",
-  503: "The host needs the browser-enabled pi-dictate service.",
+  424: "Roam couldn’t unlock the OpenAI API key. Replace it in Dictate settings.",
+  503: "Transcription is unavailable. Check your backend in Dictate settings.",
   504: "Transcription timed out. Try a shorter clip.",
 };
 

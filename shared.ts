@@ -7,3 +7,9 @@ export const MAX_SECONDS = 60;
 export const MAX_BYTES = BROWSER_RATE * MAX_SECONDS * 2;
 export const PCM_TYPE = "application/octet-stream";
 export const SOURCE_HEADER = "x-dictate-source";
+
+export const SETTINGS = dictatePlugin.route("settings");
+export const KEY = dictatePlugin.route("key");
+export const MAX_KEY_LENGTH = 512;
+export const MAX_PROMPT_LENGTH = 500;
+export type Settings = { backend: "host" | "openai"; language: string; prompt: string };
