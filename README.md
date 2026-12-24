@@ -1,6 +1,6 @@
 # Dictate
 
-Use the microphone beside Send. Click once to start recording, then click the stop square to transcribe. Review the inserted text in the draft and send it yourself. The clip is limited to 60 seconds. During transcription, the × discards the result. Leaving the composer cancels the current operation; backgrounding the page during recording discards the clip.
+Use the microphone beside Send. Click once to start recording, then click the stop square to transcribe. Review the inserted text in the draft and send it yourself. Click Stop within 60 seconds: if the limit is reached without a Stop press, the clip is discarded without uploading. During transcription, the × discards the result. Leaving the composer cancels the current operation; backgrounding the page during recording discards the clip.
 
 ## Setup
 

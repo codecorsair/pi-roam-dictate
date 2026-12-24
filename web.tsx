@@ -23,7 +23,7 @@ type Job = { abort: AbortController; phase: Phase; capture?: Capture; timer?: nu
 const phases: Record<Phase, string> = {
   idle: "Dictate with this device’s microphone",
   permission: "Waiting for microphone permission…",
-  recording: "Recording…",
+  recording: `Recording · ${MAX_SECONDS}s max`,
   working: "Transcribing…",
 };
 const errors: Record<number, string> = {
@@ -121,12 +121,16 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
     current.current = job;
     setNotice("");
     update(job, "permission");
+    // A recording reaching its cap without an explicit Stop must never upload.
+    const reachedLimit = () => {
+      if (job.phase !== "working") stopJob(job, `Clip discarded. Stop within ${MAX_SECONDS} seconds to transcribe.`);
+    };
     try {
-      job.capture = capture(job.abort.signal, () => void finish(job), () => stopJob(job, "Microphone disconnected."));
+      job.capture = capture(job.abort.signal, reachedLimit, () => stopJob(job, "Microphone disconnected."));
       await job.capture.ready;
       if (current.current !== job) return;
       update(job, "recording");
-      job.timer = window.setTimeout(() => void finish(job), MAX_SECONDS * 1000);
+      job.timer = window.setTimeout(reachedLimit, MAX_SECONDS * 1000);
     } catch (error) {
       const name = error instanceof DOMException ? error.name : "";
       stopJob(job, name === "NotAllowedError" ? "Allow microphone access in your browser to dictate." :
