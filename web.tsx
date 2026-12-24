@@ -1,6 +1,6 @@
 import { IconButton } from "@earendil-works/elanor-react";
 import { defineFacet, PAGE_SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
-import { KeyIcon, thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
+import { thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
 import { capture, type Capture } from "./capture.ts";
@@ -12,7 +12,7 @@ import { DictateSettings } from "./settings-web.tsx";
 export default defineFacet((_host, self) => {
   self.contribute(Translations, messages.translations);
   thingPage(self, DictateSettingsKind, {
-    title: messages.message("settings"), icon: KeyIcon, views: [], configuration: true,
+    title: messages.message("settings"), icon: DictateIcon, views: [], configuration: true,
     settings: { component: DictateSettings },
   });
   composerPart(self, { slot: "controls", part: "jbcode.dictate.mic", component: OwnerControl });
@@ -154,12 +154,18 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
       <span className={styles.status} role="status" aria-live="polite">{status}</span>
       <IconButton aria-label={label} title={label} hierarchy="tertiary" type="button" data-dictate-phase={phase}
         className={phase === "recording" ? styles.recording : undefined} onClick={() => void press()}>
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-          {phase === "idle" ? <><rect x="9" y="2.5" width="6" height="12.5" rx="3" /><path d="M5.5 10.5v1.75a6.5 6.5 0 0 0 13 0V10.5M12 18.75v3m-3 0h6" /></>
-            : phase === "recording" ? <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />
-            : <path d="m7 7 10 10M17 7 7 17" />}
-        </svg>
+        <DictateIcon phase={phase} size={18} />
       </IconButton>
     </span>
+  );
+}
+
+function DictateIcon({ phase = "idle", size = 24 }: { phase?: Phase; size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      {phase === "idle" ? <><rect x="9" y="2.5" width="6" height="12.5" rx="3" /><path d="M5.5 10.5v1.75a6.5 6.5 0 0 0 13 0V10.5M12 18.75v3m-3 0h6" /></>
+        : phase === "recording" ? <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />
+        : <path d="m7 7 10 10M17 7 7 17" />}
+    </svg>
   );
 }
