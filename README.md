@@ -10,4 +10,8 @@ Use the microphone beside Send. Click once to start recording, then click the st
 
 The browser records from the device you're using, not the host. On Stop, Roam uploads the clip over its existing same-origin connection and passes it to the Unix socket. The plugin and service keep audio in memory, not files. If the service is configured for local inference, audio stays between your browser and the Roam host; if configured for a cloud backend, the service sends the clip to that provider. The plugin doesn't hold provider credentials, select providers, or change the terminal microphone path. There is one active service job at a time across browser and terminal clients.
 
+## Troubleshooting
+
+After installing or enabling the plugin, reload any Roam tabs that were already open. A tab can pick up the new button before it receives the updated page security policy that allows the microphone's audio worklet to load. If the browser console says `capture.js` was blocked by Content Security Policy, reload the page and try again. Do not disable the browser's security policy.
+
 To disable the button and endpoint, run `pi-roam plugin off jbcode.dictate`. The standard Pi extension still works without the Roam plugin.
