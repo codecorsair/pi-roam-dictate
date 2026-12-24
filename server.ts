@@ -4,6 +4,7 @@ import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { DictateFailure, transcribe } from "./bridge.ts";
 import { CAPTURE_PROCESSOR, MAX_BYTES, PCM_TYPE, TRANSCRIBE } from "./shared.ts";
 import { processor } from "./processor.ts";
+import { transcribeMeta } from "./meta.ts";
 import { transcribeOpenAI } from "./openai.ts";
 import { browserSource, codeResponse as response, isOwner, selection, serveSettings } from "./settings-server.ts";
 
@@ -38,17 +39,20 @@ export default defineFacet((host, self) => {
             const current = await selection(ctx);
             if (!current) return response(503, "unavailable");
             const signal = ctx.abortSignal ?? new AbortController().signal;
-            const { backend, language, prompt, token, removing } = current.selected;
+            const { backend, model, language, prompt, token, removing, metaToken, metaRemoving } = current.selected;
             let transcript: string;
-            if (backend === "openai") {
-              if (!token || removing) return response(412, "openai_key_missing");
+            if (backend !== "host") {
+              const activeToken = backend === "meta" ? metaToken : token;
+              const removalPending = backend === "meta" ? metaRemoving : removing;
+              if (!activeToken || removalPending) return response(412, `${backend}_key_missing`);
               try {
                 const secrets = await ctx.get(Secrets, {});
-                transcript = await withSecret(secrets, { thing: current.thing, token },
-                  (bytes) => transcribeOpenAI(bytes, clip, signal, { language, prompt }), ctx);
+                transcript = await withSecret(secrets, { thing: current.thing, token: activeToken },
+                  (bytes) => backend === "meta" ? transcribeMeta(bytes, clip, signal)
+                    : transcribeOpenAI(bytes, clip, signal, { model, language, prompt }), ctx);
               } catch (error) {
                 if (error instanceof DictateFailure) throw error;
-                return response(424, "openai_key_unavailable");
+                return response(424, `${backend}_key_unavailable`);
               }
             } else {
               const uid = process.getuid?.();

@@ -1,5 +1,5 @@
 import { DictateFailure } from "./bridge.ts";
-import { isLanguage, MAX_PROMPT_LENGTH } from "./preferences.ts";
+import { DEFAULT_OPENAI_MODEL, isLanguage, isOpenAIModel, MAX_PROMPT_LENGTH, type OpenAIModel } from "./preferences.ts";
 
 const ENDPOINT = "https://api.openai.com/v1/audio/transcriptions";
 const RATE = 24_000;
@@ -63,7 +63,7 @@ export async function transcribeOpenAI(
   key: Uint8Array,
   clip: Uint8Array,
   signal: AbortSignal,
-  options?: { language: string; prompt: string },
+  options?: { language: string; prompt: string; model?: OpenAIModel },
   fetcher: typeof fetch = fetch,
 ): Promise<string> {
   if (signal.aborted) throw new DictateFailure("timeout");
@@ -72,8 +72,8 @@ export async function transcribeOpenAI(
     throw new DictateFailure("unavailable");
   }
 
-  const { language = "", prompt = "" } = options ?? {};
-  if (!isLanguage(language) || prompt.length > MAX_PROMPT_LENGTH) throw new DictateFailure("failed");
+  const { language = "", prompt = "", model = DEFAULT_OPENAI_MODEL } = options ?? {};
+  if (!isOpenAIModel(model) || !isLanguage(language) || prompt.length > MAX_PROMPT_LENGTH) throw new DictateFailure("failed");
 
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -93,7 +93,7 @@ export async function transcribeOpenAI(
     let res: Response;
     try {
       const form = new FormData();
-      form.set("model", "gpt-4o-mini-transcribe");
+      form.set("model", model);
       form.set("response_format", "json");
       if (language) form.set("language", language);
       if (prompt) form.set("prompt", prompt);

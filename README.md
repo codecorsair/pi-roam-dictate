@@ -10,18 +10,24 @@ Use the microphone beside Send. Click once to start recording, then click the st
 
 ### OpenAI (no host service or local model)
 
-In Dictate settings, save a dedicated OpenAI API key, select **OpenAI**, and click **Save settings**. Optionally set a two-letter language code (blank detects the language) and vocabulary hints such as names or technical terms. You can replace or remove the key without changing the backend. OpenAI mode never falls back to the host service.
+In Dictate settings, save a dedicated OpenAI API key, select **OpenAI**, choose a model, and click **Save settings**. Choose `gpt-4o-mini-transcribe` (default), `gpt-4o-transcribe`, or `whisper-1`. Optionally set a two-letter language code (blank detects the language) and vocabulary hints such as names or technical terms. You can replace or remove the key without changing the backend. OpenAI mode never falls back to the host service.
 
-Roam encrypts the key through its active vault and uses it on the server only. Dictate does not reuse Roam's chat model credentials. When you click Stop, the server sends the clip and any configured vocabulary hints to OpenAI's Audio Transcriptions API using `gpt-4o-mini-transcribe`. OpenAI's billing and data policies apply. Dictate does not write a recording to disk. If you remove the key, OpenAI dictation stops working until you save a new one or explicitly switch backends.
+Roam encrypts the key through its active vault and uses it on the server only. Dictate does not reuse Roam's chat model credentials. When you click Stop, the server sends the clip and any configured vocabulary hints to OpenAI's Audio Transcriptions API using your selected model. OpenAI's billing and data policies apply. Dictate does not write a recording to disk. If you remove the key, OpenAI dictation stops working until you save a new one or explicitly switch backends.
+
+### Meta (no host service or local model)
+
+Save a dedicated Meta Model API key in the **Meta** section, then select **Meta** and click **Save settings**. The model is `muse-voice-transcribe-1.0`. The key is stored in Roam’s vault independently of the OpenAI key. OpenAI settings do not apply to Meta.
+
+The browser does not send audio while recording. After you click Stop, Roam sends the clip to Meta’s public Voice API at roughly playback speed, so transcription may take about as long as the clip plus processing. Only the final transcript goes into the draft. Meta’s billing and data policies apply; there is no fallback to a different backend.
 
 ### Host service (default)
 
 The **Host service** backend preserves the existing setup. Run Roam and the browser-enabled `pi-dictate` service on the same Linux host under the same user. To update an existing service without changing its configured backend, run `./services/dictate/install.sh install`. For first-time setup, see the [installer instructions](../../extensions/dictate/README.md). The socket must be at `$XDG_RUNTIME_DIR/pi-dictate.sock` (or `/run/user/<uid>/pi-dictate.sock`).
 
-The plugin forwards the clip over the Unix socket. The service's own backend and credentials apply; the Roam key, language, and hints do not. Local inference keeps audio on the browser and host, while cloud backends send it to their provider. In this mode the service allows one active job across browser and terminal clients. Roam settings do not change terminal dictation in either mode.
+The plugin forwards the clip over the Unix socket. The service's own backend and credentials apply; the Roam keys, model, language, and hints do not. Local inference keeps audio on the browser and host, while cloud backends send it to their provider. In this mode the service allows one active job across browser and terminal clients. Roam settings do not change terminal dictation in either mode.
 
 ## Troubleshooting
 
 Reload any Roam tabs that were open when you installed or enabled the plugin. A tab can pick up the new button before its page security policy allows the microphone's audio worklet to load. If the browser console says `capture.js` was blocked by Content Security Policy, reload the page and try again. Do not disable the browser's security policy.
 
-To disable the button and endpoint, run `pi-roam plugin off jbcode.dictate`. The standard Pi extension still works without the Roam plugin. Remove the key in Dictate settings first if you also want to delete the saved credential.
+To disable the button and endpoint, run `pi-roam plugin off jbcode.dictate`. The standard Pi extension still works without the Roam plugin. Remove both keys in Dictate settings first if you also want to delete the saved credentials.

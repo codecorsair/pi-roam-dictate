@@ -37,9 +37,9 @@ const errors: Record<number, string> = {
   401: "Sign in again to dictate.",
   403: "Dictation is available only to the Pi owner.",
   409: "Dictate is busy. Try again in a moment.",
-  412: "Save an OpenAI API key in Settings → Things → Dictate.",
+  412: "Save an API key for the selected backend in Settings → Things → Dictate.",
   413: "That recording was too long.",
-  424: "Roam couldn’t unlock the OpenAI API key. Replace it in Dictate settings.",
+  424: "Roam couldn’t unlock the selected API key. Replace it in Dictate settings.",
   503: "Transcription is unavailable. Check your backend in Dictate settings.",
   504: "Transcription timed out. Try a shorter clip.",
 };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DictateFailure } from "../bridge.ts";
 import { transcribeOpenAI } from "../openai.ts";
+import { OPENAI_MODELS, type OpenAIModel } from "../preferences.ts";
 
 const token = "fake-token-not-a-real-key";
 const key = new TextEncoder().encode(token);
@@ -75,6 +76,17 @@ test("sends only nonempty language and prompt fields and accepts an empty transc
   }
 });
 
+test("uses each supported clip model without changing transport", async () => {
+  for (const model of OPENAI_MODELS) {
+    const fetcher: typeof fetch = async (url, init) => {
+      assert.equal(url, "https://api.openai.com/v1/audio/transcriptions");
+      assert.equal((init?.body as FormData).get("model"), model);
+      return Response.json({ text: model });
+    };
+    assert.equal(await transcribeOpenAI(key, clip, signal, { model, language: "", prompt: "" }, fetcher), model);
+  }
+});
+
 test("invalid inputs and an already-aborted caller never reach the transport", async () => {
   let calls = 0;
   const fetcher: typeof fetch = async () => { calls++; return Response.json({ text: "unexpected" }); };
@@ -89,6 +101,7 @@ test("invalid inputs and an already-aborted caller never reach the transport", a
   }
   await assert.rejects(transcribeOpenAI(key, clip, signal, { language: "", prompt: "🎙".repeat(251) }, fetcher), failure("failed"));
   await assert.rejects(transcribeOpenAI(key, clip, AbortSignal.abort(token), undefined, fetcher), failure("timeout"));
+  await assert.rejects(transcribeOpenAI(key, clip, signal, { model: "gpt-live-transcribe" as OpenAIModel, language: "", prompt: "" }, fetcher), failure("failed"));
   assert.equal(calls, 0);
 });
 

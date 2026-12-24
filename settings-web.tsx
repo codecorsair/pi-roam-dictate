@@ -2,16 +2,23 @@ import { Button, Field, Input, Separator, Stack, Text, TextArea } from "@earendi
 import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { ErrorLine, PickRow, RowHeading, RowList, RowNote, useMe, type ThingSettingsProps } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { isLanguage } from "./preferences.ts";
+import { isLanguage, isOpenAIModel, OPENAI_MODELS } from "./preferences.ts";
 import type { DictateSettingsKind } from "./settings.ts";
-import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
+import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
-type SettingsStatus = Settings & { hasKey: boolean; removalPending: boolean };
-type Change = "preferences" | "saveKey" | "removeKey";
+type SettingsStatus = Settings & { hasKey: boolean; removalPending: boolean; metaHasKey: boolean; metaRemovalPending: boolean };
+type Credential = "openai" | "meta";
+type Change = { kind: "preferences" } | { kind: "saveKey" | "removeKey"; credential: Credential };
+const credentials = {
+  openai: { label: "OpenAI", route: KEY },
+  meta: { label: "Meta", route: META_KEY },
+} as const;
 const backends = [
   { value: "host", label: "Host service" },
   { value: "openai", label: "OpenAI" },
+  { value: "meta", label: "Meta" },
 ] as const;
+const openAIModels = OPENAI_MODELS.map((model) => ({ value: model, label: model }));
 
 export function DictateSettings({ thing, readOnly }: ThingSettingsProps<typeof DictateSettingsKind>) {
   const me = useMe();
@@ -33,12 +40,16 @@ async function request(route: string, signal: AbortSignal, init: RequestInit = {
   if (response.status === 403) throw new SettingsRequestError("Only the Pi owner can manage Dictate settings.");
   if (!response.ok) throw new Error("Dictate request failed.");
   const data: Partial<SettingsStatus> | null = await response.json();
-  if (!data || (data.backend !== "host" && data.backend !== "openai") || typeof data.hasKey !== "boolean" ||
-      typeof data.language !== "string" || typeof data.prompt !== "string" || typeof data.removalPending !== "boolean") {
+  if (!data || (data.backend !== "host" && data.backend !== "openai" && data.backend !== "meta") ||
+      typeof data.model !== "string" || !isOpenAIModel(data.model) ||
+      typeof data.language !== "string" || typeof data.prompt !== "string" ||
+      typeof data.hasKey !== "boolean" || typeof data.removalPending !== "boolean" ||
+      typeof data.metaHasKey !== "boolean" || typeof data.metaRemovalPending !== "boolean") {
     throw new Error("Unexpected Dictate status.");
   }
   // Keep only the documented status fields. Raw request and response errors may contain secret data.
-  return { backend: data.backend, language: data.language, prompt: data.prompt, hasKey: data.hasKey, removalPending: data.removalPending };
+  const { backend, model, language, prompt, hasKey, removalPending, metaHasKey, metaRemovalPending } = data;
+  return { backend, model, language, prompt, hasKey, removalPending, metaHasKey, metaRemovalPending };
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -53,7 +64,8 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState("");
   const currentWrite = useRef<AbortController | null>(null);
-  const keyInput = useRef<HTMLInputElement>(null);
+  const openAIKeyInput = useRef<HTMLInputElement>(null);
+  const metaKeyInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const read = new AbortController();
@@ -78,16 +90,20 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
       const status = await request(route, controller.signal, init);
       if (controller.signal.aborted) return;
       setSaved(status);
-      if (change === "preferences") setDraft({});
-      setNotice(change === "preferences" ? "Dictate settings saved." : change === "saveKey" ? "OpenAI API key saved." : "OpenAI API key removed.");
+      if (change.kind === "preferences") {
+        setDraft({});
+        setNotice("Dictate settings saved.");
+      } else {
+        setNotice(`${credentials[change.credential].label} API key ${change.kind === "saveKey" ? "saved" : "removed"}.`);
+      }
     } catch (failure) {
       if (!controller.signal.aborted) {
-        const fallback = change === "preferences" ? "Couldn’t save Dictate settings. Try again."
-          : change === "saveKey" ? "Couldn’t save the OpenAI API key. Enter it again to retry."
-          : "Couldn’t remove the OpenAI API key. Try again.";
+        const fallback = change.kind === "preferences" ? "Couldn’t save Dictate settings. Try again."
+          : change.kind === "saveKey" ? `Couldn’t confirm the ${credentials[change.credential].label} API key update. Check its status before retrying.`
+          : `Couldn’t remove the ${credentials[change.credential].label} API key. Try again.`;
         setError(errorText(failure, fallback));
-        // A failed removal can have already disabled the key. Refresh the persisted status without clearing drafts.
-        if (change === "removeKey") {
+        // A vault cleanup failure can follow a committed write. Refresh without clearing drafts.
+        if (change.kind !== "preferences") {
           await request(SETTINGS, controller.signal).then(
             (status) => { if (!controller.signal.aborted) setSaved(status); },
             () => {},
@@ -109,8 +125,8 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
     ) : <Text role="status">Loading Dictate settings…</Text>;
   }
 
-  const { backend, language, prompt } = { ...saved, ...draft };
-  const dirty = backend !== saved.backend || language !== saved.language || prompt !== saved.prompt;
+  const { backend, model, language, prompt } = { ...saved, ...draft };
+  const dirty = backend !== saved.backend || model !== saved.model || language !== saved.language || prompt !== saved.prompt;
   const invalidLanguage = !isLanguage(language);
   const disabled = readOnly || pending !== undefined;
 
@@ -121,34 +137,77 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
   function savePreferences(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled || !dirty || invalidLanguage || prompt.length > MAX_PROMPT_LENGTH) return;
-    void write("preferences", SETTINGS, {
+    void write({ kind: "preferences" }, SETTINGS, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ backend, language, prompt }),
+      body: JSON.stringify({ backend, model, language, prompt }),
     });
   }
-  function saveKey(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const input = keyInput.current;
-    if (disabled || !input || currentWrite.current) return;
-    const key = input.value;
-    input.value = "";
-    if (key.length === 0 || key.length > MAX_KEY_LENGTH || /[^A-Za-z0-9_-]/.test(key)) {
-      setNotice("");
-      setError(`Enter an OpenAI API key of at most ${MAX_KEY_LENGTH} characters. Use letters, numbers, hyphens, and underscores only.`);
-      input.focus();
-      return;
+
+  function credentialForm(credential: Credential, hasKey: boolean, removalPending: boolean) {
+    const { label, route } = credentials[credential];
+    const keyInput = credential === "openai" ? openAIKeyInput : metaKeyInput;
+    const savePending = pending?.kind === "saveKey" && pending.credential === credential;
+    const removePending = pending?.kind === "removeKey" && pending.credential === credential;
+
+    function saveKey(event: FormEvent<HTMLFormElement>) {
+      event.preventDefault();
+      const input = keyInput.current;
+      if (disabled || !input || currentWrite.current) return;
+      const key = input.value;
+      input.value = "";
+      // Meta uses RFC 6750 b64token; OpenAI retains its existing alphabet.
+      const allowed = credential === "meta" ? /^[A-Za-z0-9._~+/-]+=*$/ : /^[A-Za-z0-9_-]+$/;
+      if (key.length > MAX_KEY_LENGTH || !allowed.test(key)) {
+        setNotice("");
+        const detail = credential === "meta" ? "Use letters, numbers, or -._~+/ with optional trailing =."
+          : "Use letters, numbers, hyphens, and underscores only.";
+        setError(`Enter ${credential === "openai" ? "an" : "a"} ${label} API key of at most ${MAX_KEY_LENGTH} characters. ${detail}`);
+        input.focus();
+        return;
+      }
+      void write({ kind: "saveKey", credential }, route, {
+        method: "PUT",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: new TextEncoder().encode(key),
+      });
     }
-    void write("saveKey", KEY, {
-      method: "PUT",
-      headers: { "Content-Type": "text/plain; charset=utf-8" },
-      body: new TextEncoder().encode(key),
-    });
-  }
-  function removeKey() {
-    if (disabled || !saved?.hasKey || currentWrite.current) return;
-    if (keyInput.current) keyInput.current.value = "";
-    void write("removeKey", KEY, { method: "DELETE" });
+
+    function removeKey() {
+      if (disabled || (!hasKey && !removalPending) || currentWrite.current) return;
+      if (keyInput.current) keyInput.current.value = "";
+      void write({ kind: "removeKey", credential }, route, { method: "DELETE" });
+    }
+
+    return (
+      <Stack align="stretch" gap="small">
+        <RowNote>
+          {removalPending ? `Key removal is pending. Retry removal or save a replacement to use ${label} again.` :
+            hasKey ? `${label} API key saved.` : `No ${label} API key is saved. Dictation needs a key when you select ${label}.`}
+        </RowNote>
+        {readOnly ? null : (
+          <form aria-label={`${label} API key`} autoComplete="off" onSubmit={saveKey}>
+            <Stack align="stretch" gap="small">
+              <Field.Root>
+                <Field.Label>{hasKey ? `New ${label} API key` : `${label} API key`}</Field.Label>
+                {/* Keep one extra character so an overlong paste fails rather than saving a truncated key. */}
+                <Input ref={keyInput} type="password" maxLength={MAX_KEY_LENGTH + 1} readOnly={disabled} autoComplete="off"
+                  autoCapitalize="none" spellCheck={false} />
+                <Field.Description>Use a dedicated key for Dictate. You can set it before switching to {label}.</Field.Description>
+              </Field.Root>
+              <Stack direction="row" gap="small" wrap="wrap">
+                <Button type="submit" hierarchy="secondary" pending={savePending}
+                  disabled={pending !== undefined && !savePending}>{hasKey ? "Replace key" : "Save key"}</Button>
+                {hasKey || removalPending ? (
+                  <Button type="button" hierarchy="tertiary" semantic="negative" onClick={removeKey}
+                    pending={removePending} disabled={pending !== undefined && !removePending}>Remove key</Button>
+                ) : null}
+              </Stack>
+            </Stack>
+          </form>
+        )}
+      </Stack>
+    );
   }
 
   return (
@@ -165,9 +224,20 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
               {...(readOnly ? {} : { onPick: (value) => update({ backend: value }) })}
             />
           </RowList>
-          <RowNote>
-            Host service uses the Pi host’s pi-dictate configuration. OpenAI sends recordings to OpenAI and bills the account tied to your API key.
-          </RowNote>
+          <RowNote>Host service uses the Pi host’s pi-dictate configuration.</RowNote>
+          <Separator />
+          <RowHeading>OpenAI</RowHeading>
+          <RowNote>When selected, recordings are sent to OpenAI and billed to the account tied to your API key.</RowNote>
+          <RowList>
+            <PickRow<Settings["model"]>
+              label="OpenAI model"
+              options={openAIModels}
+              value={model}
+              presentation="dropdown"
+              pending={pending !== undefined}
+              {...(readOnly ? {} : { onPick: (value) => update({ model: value }) })}
+            />
+          </RowList>
           <Field.Root invalid={invalidLanguage}>
             <Field.Label>OpenAI language (optional)</Field.Label>
             <Input value={language} onValueChange={(value) => update({ language: value })} readOnly={disabled}
@@ -183,42 +253,22 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
           </Field.Root>
           {readOnly ? null : (
             <Stack align="start">
-              <Button type="submit" pending={pending === "preferences"}
-                disabled={!dirty || invalidLanguage || prompt.length > MAX_PROMPT_LENGTH || (pending !== undefined && pending !== "preferences")}>
+              <Button type="submit" pending={pending?.kind === "preferences"}
+                disabled={!dirty || invalidLanguage || prompt.length > MAX_PROMPT_LENGTH || (pending !== undefined && pending.kind !== "preferences")}>
                 Save settings
               </Button>
             </Stack>
           )}
         </Stack>
       </form>
+      {credentialForm("openai", saved.hasKey, saved.removalPending)}
       <Separator />
       <Stack align="stretch" gap="small">
-        <RowHeading>OpenAI API key</RowHeading>
+        <RowHeading>Meta</RowHeading>
         <RowNote>
-          {saved.removalPending ? "Key removal is pending. Retry removal or save a replacement to use OpenAI again." :
-            saved.hasKey ? "An OpenAI API key is saved." : "No OpenAI API key is saved. Dictation needs a key when you select OpenAI."}
+          Meta uses muse-voice-transcribe-1.0. The recording is sent to Meta only after you press Stop. Transcription may take roughly the clip’s length, plus processing time.
         </RowNote>
-        {readOnly ? null : (
-          <form aria-label="OpenAI API key" autoComplete="off" onSubmit={saveKey}>
-            <Stack align="stretch" gap="small">
-              <Field.Root>
-                <Field.Label>{saved.hasKey ? "New OpenAI API key" : "OpenAI API key"}</Field.Label>
-                {/* Keep one extra character so an overlong paste fails rather than saving a truncated key. */}
-                <Input ref={keyInput} type="password" maxLength={MAX_KEY_LENGTH + 1} readOnly={disabled} autoComplete="off"
-                  autoCapitalize="none" spellCheck={false} />
-                <Field.Description>Use a dedicated key for Dictate. You can set it while using the host service.</Field.Description>
-              </Field.Root>
-              <Stack direction="row" gap="small" wrap="wrap">
-                <Button type="submit" hierarchy="secondary" pending={pending === "saveKey"}
-                  disabled={pending !== undefined && pending !== "saveKey"}>{saved.hasKey ? "Replace key" : "Save key"}</Button>
-                {saved.hasKey ? (
-                  <Button type="button" hierarchy="tertiary" semantic="negative" onClick={removeKey}
-                    pending={pending === "removeKey"} disabled={pending !== undefined && pending !== "removeKey"}>Remove key</Button>
-                ) : null}
-              </Stack>
-            </Stack>
-          </form>
-        )}
+        {credentialForm("meta", saved.metaHasKey, saved.metaRemovalPending)}
       </Stack>
       <ErrorLine text={error} />
       <Text role="status">{notice}</Text>

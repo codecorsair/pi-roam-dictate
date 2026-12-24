@@ -1,3 +1,11 @@
+export const OPENAI_MODELS = ["gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"] as const;
+export type OpenAIModel = (typeof OPENAI_MODELS)[number];
+export const DEFAULT_OPENAI_MODEL = OPENAI_MODELS[0];
+
+export function isOpenAIModel(value: unknown): value is OpenAIModel {
+  return OPENAI_MODELS.some((model) => model === value);
+}
+
 export const MAX_PROMPT_LENGTH = 500;
 
 // Assigned ISO 639-1 codes; blank requests automatic language detection.

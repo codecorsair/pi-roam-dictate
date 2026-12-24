@@ -1,3 +1,4 @@
+import type { OpenAIModel } from "./preferences.ts";
 import { dictatePlugin } from "./plugin.ts";
 export const TRANSCRIBE = dictatePlugin.route("transcribe");
 export const CAPTURE_PROCESSOR = dictatePlugin.route("capture.js");
@@ -10,6 +11,7 @@ export const SOURCE_HEADER = "x-dictate-source";
 
 export const SETTINGS = dictatePlugin.route("settings");
 export const KEY = dictatePlugin.route("key");
+export const META_KEY = dictatePlugin.route("meta-key");
 export const MAX_KEY_LENGTH = 512;
 export { MAX_PROMPT_LENGTH } from "./preferences.ts";
-export type Settings = { backend: "host" | "openai"; language: string; prompt: string };
+export type Settings = { backend: "host" | "openai" | "meta"; model: OpenAIModel; language: string; prompt: string };

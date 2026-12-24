@@ -2,16 +2,20 @@ import { bool, type Context, type Ctx, type FacetHost, method, obj, oneOf, type 
 import { callerKey, type HttpRequest, type HttpResponse, OneThing, OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { removeCredential } from "./credential-removal.ts";
-import { isLanguage } from "./preferences.ts";
+import { DEFAULT_OPENAI_MODEL, isLanguage, isOpenAIModel, OPENAI_MODELS } from "./preferences.ts";
 import { dictatePlugin } from "./plugin.ts";
 import { DictateSettingsKind } from "./settings.ts";
-import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
+import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
 const fields = {
-  backend: oneOf("host", "openai"), language: str({ max: 2 }), prompt: str({ max: MAX_PROMPT_LENGTH }), token: str(), removing: bool(),
+  backend: oneOf("host", "openai", "meta"), model: oneOf(...OPENAI_MODELS),
+  language: str({ max: 2 }), prompt: str({ max: MAX_PROMPT_LENGTH }),
+  token: str(), removing: bool(), metaToken: str(), metaRemoving: bool(),
 };
 const rows = dictatePlugin.table("settings", { version: 1, columns: { thing: ThingId, backend: str<Settings["backend"]>(), language: str(), prompt: str(), token: str(), removing: bool() }, key: ["thing"] });
-const defaults = { backend: "host", language: "", prompt: "", token: "", removing: false } as const;
+// Leave the installed v1 table intact; absent provider rows use the original model and no Meta credential.
+const providers = dictatePlugin.table("provider-settings", { version: 1, columns: { thing: ThingId, model: str<Settings["model"]>(), metaToken: str(), metaRemoving: bool() }, key: ["thing"] });
+const defaults: Selection = { backend: "host", model: DEFAULT_OPENAI_MODEL, language: "", prompt: "", token: "", removing: false, metaToken: "", metaRemoving: false };
 const Store = dictatePlugin.local("settings-store", {
   version: 1,
   params: {},
@@ -21,7 +25,20 @@ const Store = dictatePlugin.local("settings-store", {
   },
 });
 
-type Selection = Settings & { token: string; removing: boolean };
+type Credential = { token: string; removing: boolean };
+type Selection = Settings & Credential & { metaToken: string; metaRemoving: boolean };
+
+function credentialFor(selected: Selection, meta: boolean): Credential {
+  return meta ? { token: selected.metaToken, removing: selected.metaRemoving } : { token: selected.token, removing: selected.removing };
+}
+
+function withCredential(selected: Selection, meta: boolean, { token, removing }: Credential): Selection {
+  return meta ? { ...selected, metaToken: token, metaRemoving: removing } : { ...selected, token, removing };
+}
+
+function retainedTokens(selected: Selection): string[] {
+  return [selected.token, selected.metaToken].filter(Boolean);
+}
 
 export async function selection(ctx: Ctx) {
   const thing = (await ctx.get(OneThing, { kind: DictateSettingsKind.name })).thing.value;
@@ -44,39 +61,50 @@ export function codeResponse(status: number, code: string): HttpResponse {
   return { kind: "json", status, headers: noStore, value: { code } };
 }
 
-function status({ backend, language, prompt, token, removing }: Selection): HttpResponse {
-  return { kind: "json", headers: noStore, value: { backend, language, prompt, hasKey: token !== "" || removing, removalPending: removing } };
+function status({ backend, model, language, prompt, token, removing, metaToken, metaRemoving }: Selection): HttpResponse {
+  return { kind: "json", headers: noStore, value: {
+    backend, model, language, prompt, hasKey: token !== "" || removing, removalPending: removing,
+    metaHasKey: metaToken !== "" || metaRemoving, metaRemovalPending: metaRemoving,
+  } };
 }
 
 function settingsOf(input: unknown): Settings | undefined {
-  if (!input || typeof input !== "object" || !("backend" in input) || !("language" in input) || !("prompt" in input)) return;
-  const { backend, language, prompt } = input;
-  if (Object.keys(input).length !== 3 || (backend !== "openai" && backend !== "host") ||
-      typeof language !== "string" || !isLanguage(language) ||
+  if (!input || typeof input !== "object" || !("backend" in input) || !("language" in input) || !("prompt" in input) || !("model" in input)) return;
+  const { backend, model, language, prompt } = input;
+  if (Object.keys(input).length !== 4 || (backend !== "openai" && backend !== "host" && backend !== "meta") ||
+      !isOpenAIModel(model) || typeof language !== "string" || !isLanguage(language) ||
       typeof prompt !== "string" || prompt.length > MAX_PROMPT_LENGTH || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(prompt)) return;
-  return { backend, language, prompt };
+  return { backend, model, language, prompt };
 }
 
 export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
   thingServer(host, DictateSettingsKind, { implement: () => ({}) });
   host.serve(Store, (_params, self) => {
     const table = self.table(rows);
-    const read = async (thing: ThingId, ctx: Context): Promise<Selection> => {
-      const row = await self.tx((tx) => tx.get(table, { thing }), ctx);
-      return row ? { backend: row.backend, language: row.language, prompt: row.prompt, token: row.token, removing: row.removing } : defaults;
-    };
+    const providerTable = self.table(providers);
+    const read = async (thing: ThingId, ctx: Context): Promise<Selection> => self.tx(async (tx) => {
+      const row = await tx.get(table, { thing });
+      const provider = await tx.get(providerTable, { thing });
+      return {
+        backend: row?.backend ?? defaults.backend, language: row?.language ?? "", prompt: row?.prompt ?? "",
+        token: row?.token ?? "", removing: row?.removing ?? false,
+        model: provider?.model ?? DEFAULT_OPENAI_MODEL, metaToken: provider?.metaToken ?? "", metaRemoving: provider?.metaRemoving ?? false,
+      };
+    }, ctx);
     const active = self.get(OneThing, { kind: DictateSettingsKind.name });
     const secrets = self.get(Secrets, {});
     self.open(async (ctx) => {
       const thing = active.thing.value;
       if (!thing) return;
-      const { token } = await read(thing, ctx);
-      await secrets.keepOnly({ thing, tokens: token ? [token] : [] }, ctx);
+      await secrets.keepOnly({ thing, tokens: retainedTokens(await read(thing, ctx)) }, ctx);
     }, () => {});
     return {
       read: ({ thing }, ctx) => read(thing, ctx),
-      write: async (row, ctx) => {
-        await self.tx((tx) => { tx.put(table, row); }, ctx);
+      write: async ({ thing, model, metaToken, metaRemoving, ...row }, ctx) => {
+        await self.tx(async (tx) => {
+          await tx.put(table, { thing, ...row });
+          await tx.put(providerTable, { thing, model, metaToken, metaRemoving });
+        }, ctx);
         return null;
       },
     };
@@ -103,19 +131,22 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
         const current = await selection(ctx);
         if (!current) return codeResponse(503, "unavailable");
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
-        const value = { ...settings, token: current.selected.token, removing: current.selected.removing };
+        const value = { ...current.selected, ...settings };
         await current.store.write({ thing: current.thing, ...value }, ctx);
         return status(value);
       }
+      const meta = request.path === META_KEY;
       if (request.method === "DELETE") {
         const current = await selection(ctx);
         if (!current) return codeResponse(503, "unavailable");
         const { thing, store, selected } = current;
         const secrets = await ctx.get(Secrets, {});
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
-        return status(await removeCredential(selected,
-          (value) => store.write({ thing, ...value }, ctx),
-          () => secrets.keepOnly({ thing }, ctx)));
+        const removed = withCredential(selected, meta, { token: "", removing: false });
+        await removeCredential(credentialFor(selected, meta),
+          (value) => store.write({ thing, ...withCredential(selected, meta, value) }, ctx),
+          () => secrets.keepOnly({ thing, tokens: retainedTokens(removed) }, ctx));
+        return status(removed);
       }
       if (request.headers.get("content-type") !== "text/plain; charset=utf-8") return codeResponse(415, "unsupported_media_type");
       const key = new Uint8Array(MAX_KEY_LENGTH);
@@ -126,16 +157,16 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
           size += part.byteLength;
         }
         const bytes = key.subarray(0, size);
-        if (!size || !bytes.every(isKeyByte)) return codeResponse(400, "invalid_key");
+        if (!size || !(meta ? isMetaKey(bytes) : bytes.every(isKeyByte))) return codeResponse(400, "invalid_key");
         const current = await selection(ctx);
         if (!current) return codeResponse(503, "unavailable");
         const { thing, store, selected } = current;
         const secrets = await ctx.get(Secrets, {});
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
         const token = await secrets.put({ thing, value: bytes }, ctx);
-        const value = { ...selected, token, removing: false };
+        const value = withCredential(selected, meta, { token, removing: false });
         await store.write({ thing, ...value }, ctx);
-        await secrets.keepOnly({ thing, tokens: [token] }, ctx);
+        await secrets.keepOnly({ thing, tokens: retainedTokens(value) }, ctx);
         return status(value);
       } finally {
         key.fill(0);
@@ -149,10 +180,24 @@ export function serveSettings(host: FacetHost<PiRoamPrincipal>) {
     [`PUT ${SETTINGS}`]: { handler: handle },
     [`PUT ${KEY}`]: { handler: handle },
     [`DELETE ${KEY}`]: { handler: handle },
+    [`PUT ${META_KEY}`]: { handler: handle },
+    [`DELETE ${META_KEY}`]: { handler: handle },
   };
 }
 
 function isKeyByte(byte: number): boolean {
   return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
     (byte >= 48 && byte <= 57) || byte === 45 || byte === 95;
+}
+
+// RFC 6750 b64token, checked in-place so the wipe also covers validation.
+function isMetaKey(bytes: Uint8Array): boolean {
+  let core = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i]!;
+    if (byte === 61) continue; // '=' padding must follow the core.
+    if (i !== core || !(isKeyByte(byte) || byte === 46 || byte === 126 || byte === 43 || byte === 47)) return false;
+    core++;
+  }
+  return core > 0;
 }
