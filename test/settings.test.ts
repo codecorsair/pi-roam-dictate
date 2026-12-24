@@ -18,5 +18,5 @@ test("failed removal persists a retryable disabled selection across reload", asy
 
 test("language accepts assigned lowercase ISO 639-1 codes or automatic detection", () => {
   for (const language of ["", "en", "fr", "zh", "zu"]) assert(isLanguage(language));
-  for (const language of ["EN", "zz", "iw", "eN", "en-US", "en\n"]) assert(!isLanguage(language));
+  for (const language of ["EN", "zz", "bh", "iw", "eN", "en-US", "en\n"]) assert(!isLanguage(language));
 });
