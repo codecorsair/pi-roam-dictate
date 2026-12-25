@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as ctx, sessionOf, until } from "@earendil-works/pi-roam/v1";
 import { makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { AgentConversation, ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { BROWSER_SKIP, DESKTOP, ids, openPage, owner, TEST_MODEL_PROVIDER, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
+import { BROWSER_SKIP, DESKTOP, ids, openPage, owner, PHONE, TEST_MODEL_PROVIDER, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
 import { DictateSettingsKind } from "../settings.ts";
 
 // Deliberately outside the unit-test glob. From roam-plugins/dictate, with the Roam SDK installed:
@@ -13,6 +13,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const base = "/x/jbcode.dictate";
 const editor = "[contenteditable=true]";
 const draft = "Keep this draft.";
+const preview = "[data-dictate-preview]";
 const finalText = "Offline final transcript.";
 const mic = (phase: string) => `[data-dictate-phase=${phase}]`;
 
@@ -96,7 +97,7 @@ function installBrowserFixtures(base: string, editor: string) {
   } });
 }
 
-test("Chromium streams captured PCM in Realtime and inserts only the final on Stop", { skip: BROWSER_SKIP, timeout: 60_000 }, async () => {
+test("Chromium previews Realtime text separately and inserts only the final on Stop", { skip: BROWSER_SKIP, timeout: 60_000 }, async () => {
   const page = await openPage({ plugins: [root, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, ctx);
   const { browser, server } = page;
   try {
@@ -153,6 +154,11 @@ test("Chromium streams captured PCM in Realtime and inserts only the final on St
       assert.equal(await browser.text(editor), text);
       assert.deepEqual(await browser.evaluate(`${fixture}.draftChanges`), changes);
     };
+    const previewContains = (value: string) => browser.wait(
+      `document.querySelector(${JSON.stringify(preview)})?.textContent.includes(${JSON.stringify(value)})`,
+    );
+    const previewGone = () => browser.wait(`!document.querySelector(${JSON.stringify(preview)})`);
+    const composerWidth = () => browser.evaluate<number>(`document.querySelector(${JSON.stringify(editor)}).getBoundingClientRect().width`);
     const startLive = async (index: number) => {
       await browser.click(mic("idle"));
       await browser.wait(socket(index));
@@ -168,9 +174,20 @@ test("Chromium streams captured PCM in Realtime and inserts only the final on St
     try {
       const before = await conversationEntries();
       await startLive(0);
+      await previewGone();
+      const desktopWidth = await composerWidth();
+      await receive(0, { type: "preview", transcript: "A tentative phrase." });
+      await previewContains("A tentative phrase.");
+      await receive(0, { type: "preview", transcript: "Revised preview <b>as text</b>." });
+      await previewContains("Revised preview <b>as text</b>.");
+      assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(preview)}).querySelector('b') !== null`), false);
+      assert.equal(await composerWidth(), desktopWidth, "The preview does not narrow the composer");
       await checkDraft(draft, []);
       await browser.click(mic("recording"));
       await browser.wait(`${socket(0)}.controls.length > 0`);
+      await receive(0, { type: "preview", transcript: "This preview arrived after Stop." });
+      assert.equal(await browser.evaluate(`document.body.textContent.includes('This preview arrived after Stop.')`), false);
+      await previewContains("Revised preview <b>as text</b>.");
       await checkDraft(draft, []);
       assert.deepEqual(await browser.evaluate(`${socket(0)}.controls`), ['{"type":"stop"}']);
       assert.equal(await browser.evaluate(`${fixture}.tracks[0].readyState`), "ended", "Stop releases the microphone before final");
@@ -178,26 +195,55 @@ test("Chromium streams captured PCM in Realtime and inserts only the final on St
       await browser.wait(`document.querySelector(${JSON.stringify(editor)}).textContent.includes(${JSON.stringify(finalText)})`);
       const inserted = `${draft} ${finalText}`;
       await checkDraft(inserted, [inserted]);
+      await previewGone();
       assert.deepEqual(await browser.evaluate(`${socket(0)}.controls`), ['{"type":"stop"}']);
       assert.equal(await browser.evaluate(`${socket(0)}.readyState`), 3);
       assert.deepEqual(await browser.evaluate(`${fixture}.calls()`), callCounts(1));
 
+      await browser.size(PHONE);
+      await browser.wait(`innerWidth === ${PHONE.width}`);
       await startLive(1);
+      await previewGone();
+      const phoneWidth = await composerWidth();
+      await receive(1, { type: "preview", transcript: "Phone preview ".repeat(24) });
+      await previewContains("Phone preview");
+      assert.equal(await browser.evaluate(`(() => {
+        const box = document.querySelector(${JSON.stringify(preview)}).getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
+      })()`), true);
+      assert.equal(await composerWidth(), phoneWidth);
+      await browser.wait(`(() => {
+        const words = document.querySelector(${JSON.stringify(`${preview} > div`)});
+        return words && words.scrollHeight > words.clientHeight && words.scrollHeight - words.clientHeight - words.scrollTop <= 2;
+      })()`);
+      await checkDraft(inserted, [inserted]);
       await browser.click('button[aria-label="Cancel realtime dictation"]');
       await browser.wait(`document.querySelector(${JSON.stringify(mic("idle"))}) && ${socket(1)}.readyState === 3`);
       assert.equal(await browser.evaluate(`${fixture}.tracks[1].readyState`), "ended");
       assert.deepEqual(await browser.evaluate(`${socket(1)}.controls`), [], "Cancel closes without committing");
+      await previewGone();
+      await receive(1, { type: "preview", transcript: "Cancelled preview" });
       await receive(1, { type: "final", transcript: "Cancelled result" });
+      await previewGone();
+      await checkDraft(inserted, [inserted]);
+
+      await startLive(2);
+      await receive(2, { type: "preview", transcript: "This preview should vanish on failure." });
+      await previewContains("vanish on failure");
+      await receive(2, { type: "error", code: "unavailable" });
+      await browser.wait(`document.querySelector(${JSON.stringify(mic("idle"))}) && ${socket(2)}.readyState === 3`);
+      await previewGone();
       await checkDraft(inserted, [inserted]);
 
       await select("openai");
       await browser.click(mic("idle"));
-      await browser.wait(`document.querySelector(${JSON.stringify(mic("recording"))}) && ${fixture}.clocks[2]?.currentTime > 0.3`);
-      assert.deepEqual(await browser.evaluate(`${fixture}.calls()`), callCounts(2), "Clip mode sends no audio before Stop");
+      await browser.wait(`document.querySelector(${JSON.stringify(mic("recording"))}) && ${fixture}.clocks[3]?.currentTime > 0.3`);
+      assert.deepEqual(await browser.evaluate(`${fixture}.calls()`), callCounts(3), "Clip mode sends no audio before Stop");
+      await previewGone();
       await browser.evaluate('window.dispatchEvent(new PageTransitionEvent("pagehide"))');
       await browser.wait(`document.querySelector(${JSON.stringify(mic("idle"))})`);
-      assert.equal(await browser.evaluate(`${fixture}.tracks[2].readyState`), "ended");
-      assert.deepEqual(await browser.evaluate(`${fixture}.calls()`), callCounts(2), "Discarded clip never uploads");
+      assert.equal(await browser.evaluate(`${fixture}.tracks[3].readyState`), "ended");
+      assert.deepEqual(await browser.evaluate(`${fixture}.calls()`), callCounts(3), "Discarded clip never uploads");
       await checkDraft(inserted, [inserted]);
       assert.deepEqual(await conversationEntries(), before, "Dictation inserts into the draft but not the conversation");
       assert.deepEqual(browser.errors, []);

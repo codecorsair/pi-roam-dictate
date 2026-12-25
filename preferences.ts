@@ -1,5 +1,6 @@
 export const DEFAULT_OPENAI_MODEL = "gpt-transcribe";
 export const OPENAI_REALTIME_MODEL = "gpt-live-transcribe";
+export const MAX_REALTIME_PREVIEW_CHARS = 4096;
 export const BACKENDS = ["host", "openai", "openai-realtime", "meta"] as const;
 export type Backend = (typeof BACKENDS)[number];
 

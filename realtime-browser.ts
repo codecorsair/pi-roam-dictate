@@ -1,3 +1,4 @@
+import { MAX_REALTIME_PREVIEW_CHARS } from "./preferences.ts";
 import { REALTIME_FRAME_BYTES, REALTIME_SOCKET, REALTIME_TICKET, SOURCE_HEADER } from "./shared.ts";
 
 const MAX_BUFFERED_BYTES = 128 * 1024;
@@ -48,7 +49,10 @@ export type RealtimeTurn = {
 type RealtimeSocket = Pick<WebSocket, "readyState" | "bufferedAmount" | "onmessage" | "onerror" | "onclose" | "send" | "close">;
 
 /** One ready → PCM → Stop → final exchange. The signal bounds setup and the turn. */
-export function realtimeSocket(socket: RealtimeSocket, signal: AbortSignal, lost: (error: RealtimeBrowserError) => void) {
+export function realtimeSocket(
+  socket: RealtimeSocket, signal: AbortSignal, lost: (error: RealtimeBrowserError) => void,
+  preview?: (transcript: string) => void,
+) {
   let phase: "setup" | "recording" | "working" | "closed" = "setup";
   const ready = Promise.withResolvers<void>();
   let final: PromiseWithResolvers<string> | undefined;
@@ -80,7 +84,12 @@ export function realtimeSocket(socket: RealtimeSocket, signal: AbortSignal, lost
     } catch {
       event = null;
     }
-    if (event?.type === "ready" && phase === "setup") {
+    if (event?.type === "preview") {
+      // Advisory snapshots never change the protocol phase or settle either promise.
+      if (phase === "recording" && typeof event.transcript === "string" && event.transcript.length <= MAX_REALTIME_PREVIEW_CHARS) {
+        preview?.(event.transcript);
+      }
+    } else if (event?.type === "ready" && phase === "setup") {
       phase = "recording";
       ready.resolve();
     } else if (event?.type === "final" && phase === "working" && typeof event.transcript === "string") {
@@ -133,7 +142,10 @@ export function realtimeSocket(socket: RealtimeSocket, signal: AbortSignal, lost
   return { ready: ready.promise, turn };
 }
 
-export async function startRealtime(token: string, signal: AbortSignal, lost: (error: RealtimeBrowserError) => void): Promise<RealtimeTurn> {
+export async function startRealtime(
+  token: string, signal: AbortSignal, lost: (error: RealtimeBrowserError) => void,
+  preview: (transcript: string) => void,
+): Promise<RealtimeTurn> {
   const response = await fetch(REALTIME_TICKET, {
     method: "POST", credentials: "omit", redirect: "error", cache: "no-store", signal,
     headers: { Authorization: `Bearer ${token}`, [SOURCE_HEADER]: "browser" },
@@ -148,7 +160,7 @@ export async function startRealtime(token: string, signal: AbortSignal, lost: (e
   const url = realtimeSocketURL(data?.url, window.location.origin);
   let socket: WebSocket;
   try { socket = new WebSocket(url); } catch { throw new RealtimeBrowserError(UNAVAILABLE); }
-  const { ready, turn } = realtimeSocket(socket, signal, lost);
+  const { ready, turn } = realtimeSocket(socket, signal, lost, preview);
   await ready;
   signal.throwIfAborted();
   return turn;

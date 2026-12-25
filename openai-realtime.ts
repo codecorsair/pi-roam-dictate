@@ -1,5 +1,5 @@
 import { DictateFailure } from "./bridge.ts";
-import { isLanguage, MAX_PROMPT_LENGTH } from "./preferences.ts";
+import { isLanguage, MAX_PROMPT_LENGTH, MAX_REALTIME_PREVIEW_CHARS } from "./preferences.ts";
 
 const ENDPOINT = "wss://api.openai.com/v1/realtime?intent=transcription";
 const RATE = 24_000;
@@ -17,6 +17,7 @@ const UPDATE_TIMEOUT_MS = 10_000;
 const IDLE_TIMEOUT_MS = 10_000;
 const RECORDING_TIMEOUT_MS = 75_000;
 const FINAL_TIMEOUT_MS = 45_000;
+const PREVIEW_INTERVAL_MS = 100;
 
 export interface OpenAIRealtimeTurn {
   append(frame: Uint8Array): void;
@@ -78,6 +79,7 @@ export async function openOpenAIRealtime(
   signal: AbortSignal,
   { language, prompt }: { language: string; prompt: string },
   createSocket: OpenAIRealtimeSocketFactory,
+  onPreview?: (transcript: string) => void,
 ): Promise<OpenAIRealtimeTurn> {
   if (signal.aborted) throw new DictateFailure("timeout");
   if (!key.byteLength || key.byteLength > 4096 || key.some((byte) => byte < 0x21 || byte > 0x7e)) {
@@ -112,6 +114,39 @@ export async function openOpenAIRealtime(
     let eventCount = 0;
     let committedItem: string | undefined;
     let terminalError: DictateFailure | undefined;
+    let previewItem: string | undefined;
+    let previewText = "";
+    let previewTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function discardPreview() {
+      clearTimeout(previewTimer);
+      previewTimer = undefined;
+      previewItem = undefined;
+      previewText = "";
+    }
+
+    function acceptDelta(event: Record<string, unknown>) {
+      if (!onPreview || phase !== "audio" || !pcmBytes || !isItemId(event.item_id) ||
+          (event.content_index !== undefined && event.content_index !== 0) ||
+          typeof event.delta !== "string" || !event.delta ||
+          (previewItem !== undefined && event.item_id !== previewItem) ||
+          previewText.length === MAX_REALTIME_PREVIEW_CHARS) return;
+
+      // Lock previews to their first valid item. Only commit acknowledgements
+      // select the authoritative item; a wrong preview cannot affect the final.
+      previewItem = event.item_id;
+      previewText += event.delta.slice(0, MAX_REALTIME_PREVIEW_CHARS - previewText.length);
+      previewTimer ??= setTimeout(() => {
+        previewTimer = undefined;
+        if (phase !== "audio") return;
+        // A delta (or the cap) can split a surrogate pair. Retain the prefix
+        // for aggregation, but don't send the dangling half in a snapshot.
+        const snapshot = previewText.replace(/[\uD800-\uDBFF]$/, "");
+        if (snapshot) {
+          try { onPreview(snapshot); } catch { /* Preview delivery is best effort. */ }
+        }
+      }, PREVIEW_INTERVAL_MS);
+    }
 
     function end(result: Result, report = true) {
       if (phase === "done") return;
@@ -119,6 +154,7 @@ export async function openOpenAIRealtime(
       phase = "done";
       clearTimeout(deadline);
       clearTimeout(recordingDeadline);
+      discardPreview();
       preAck.clear();
       signal.removeEventListener("abort", abort);
       socket.off("message", message);
@@ -177,6 +213,7 @@ export async function openOpenAIRealtime(
         if (!pcmBytes) end({ code: "failed" });
         else {
           phase = "final";
+          discardPreview();
           clearTimeout(recordingDeadline);
           arm(FINAL_TIMEOUT_MS);
           send({ type: "input_audio_buffer.commit" });
@@ -218,6 +255,10 @@ export async function openOpenAIRealtime(
         arm(IDLE_TIMEOUT_MS);
         recordingDeadline = setTimeout(timeout, RECORDING_TIMEOUT_MS);
         ready({ append, finish, close: () => end({ code: "failed" }, false), failed });
+        return;
+      }
+      if (event.type === "conversation.item.input_audio_transcription.delta") {
+        acceptDelta(event);
         return;
       }
       if (phase !== "final") return;

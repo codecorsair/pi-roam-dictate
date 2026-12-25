@@ -95,16 +95,24 @@ export function makeRealtimeServer({ browserSource, acquire, createSocket = upst
     let poll: ReturnType<typeof setTimeout> | undefined;
     let checkAccess: (() => Promise<Failure | undefined>) | undefined;
 
-    function send(value: Terminal | { type: "ready" }): boolean {
+    function send(value: Terminal | { type: "ready" } | { type: "preview"; transcript: string }): boolean {
       if (socket.readyState !== socket.OPEN) return false;
+      const lossy = value.type === "preview";
+      // Don't stack previews in the socket's send buffer. One bounded preview
+      // leaves room under the output cap even for a maximally escaped final.
+      if (lossy && socket.bufferedAmount !== 0) return false;
       const text = JSON.stringify(value);
       if (socket.bufferedAmount + Buffer.byteLength(text) > MAX_BROWSER_OUTPUT) return false;
       try {
-        socket.send(text, (error?: Error) => { if (error) cancelled(); });
+        socket.send(text, (error?: Error) => { if (error && !lossy) cancelled(); });
         return true;
       } catch {
         return false;
       }
+    }
+
+    function preview(transcript: string) {
+      if (phase === "audio") send({ type: "preview", transcript });
     }
 
     function end(value?: Terminal) {
@@ -243,7 +251,7 @@ export function makeRealtimeServer({ browserSource, acquire, createSocket = upst
         const loading = await withSecret(secrets, { thing, token }, (bytes) => {
           if (controller.signal.aborted || !usableKey(bytes)) return;
           // The adapter constructs its authenticated socket synchronously. Wipe bytes without waiting for readiness.
-          return { opening: openOpenAIRealtime(bytes, controller.signal, { language, prompt }, createSocket) };
+          return { opening: openOpenAIRealtime(bytes, controller.signal, { language, prompt }, createSocket, preview) };
         }, call).catch(() => undefined);
         if (!loading) return fail("openai_key_unavailable");
         upstream = await loading.opening;

@@ -1,8 +1,8 @@
-import { IconButton } from "@earendil-works/elanor-react";
+import { Composer, IconButton } from "@earendil-works/elanor-react";
 import { defineFacet, PAGE_SIGN_IN_STORAGE, Translations } from "@earendil-works/pi-roam/v1";
 import { thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { capture, pcm16, type Capture } from "./capture.ts";
 import { RealtimeBrowserError, startRealtime, type RealtimeTurn } from "./realtime-browser.ts";
 import { resampler } from "./resampler.ts";
@@ -17,14 +17,52 @@ export default defineFacet((_host, self) => {
     title: messages.message("settings"), icon: DictateIcon, views: [], configuration: true,
     settings: { component: DictateSettings },
   });
+  // The sibling slots share the stable actions object of their own Composer.Root.
+  // Weak keys keep separate roots (even for the same session) isolated.
+  const previews = new WeakMap<object, PreviewStore>();
+  function usePreviewStore() {
+    const composer = Composer.useActions();
+    let store = previews.get(composer);
+    if (!store) previews.set(composer, store = previewStore());
+    return store;
+  }
+
+  function OwnerControl(props: ComposerButtonProps) {
+    const scope = useOwnerScope(props.where);
+    const preview = usePreviewStore();
+    return scope === null ? null : <Dictate key={scope} {...props} scope={scope} preview={preview} />;
+  }
+  function OwnerPreview({ where }: ComposerButtonProps) {
+    const scope = useOwnerScope(where);
+    const preview = usePreviewStore();
+    const text = useSyncExternalStore(preview.subscribe, () => preview.read(scope), emptyPreview);
+    return text ? <PreviewPanel key={scope} text={text} /> : null;
+  }
   composerPart(self, { slot: "controls", part: "jbcode.dictate.mic", component: OwnerControl });
+  composerPart(self, { slot: "below", part: "jbcode.dictate.preview", component: OwnerPreview });
 });
 
-function OwnerControl(props: ComposerButtonProps) {
+function PreviewPanel({ text }: { text: string }) {
+  const body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    const node = body.current;
+    // Never scroll a containing panel or focus this region; follow only inside the preview.
+    if (node && follow.current) node.scrollTop = node.scrollHeight;
+  }, [text]);
+  return (
+    <section className={styles.preview} aria-label="Live dictation preview" data-dictate-preview="">
+      <span className={styles.previewLabel}>Live dictation preview</span>
+      <div ref={body} className={styles.previewText} tabIndex={0} onScroll={({ currentTarget: node }) => {
+        follow.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 2;
+      }}>{text}</div>
+    </section>
+  );
+}
+
+function useOwnerScope({ workspace, session, conversation }: ComposerButtonProps["where"]) {
   const me = useMe();
-  if (me?.kind !== "person" || !me.owner) return null;
-  const { workspace, session, conversation } = props.where;
-  return <Dictate key={JSON.stringify([me.person, workspace, session, conversation])} {...props} />;
+  return me?.kind === "person" && me.owner ? JSON.stringify([me.person, workspace, session, conversation]) : null;
 }
 
 type Phase = "idle" | "permission" | "connecting" | "recording" | "live" | "working";
@@ -36,6 +74,37 @@ type Job = {
   liveDeadline?: number;
   timer?: number;
 };
+const emptyPreview = () => "";
+function previewStore() {
+  let active: { job: Job; scope: string; text: string } | undefined;
+  const listeners = new Set<() => void>();
+  const notify = () => { for (const listener of listeners) listener(); };
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    read: (scope: string | null) => active?.scope === scope ? active.text : "",
+    begin(job: Job, scope: string) {
+      const visible = active?.text;
+      active = { job, scope, text: "" };
+      if (visible) notify();
+    },
+    update(job: Job, text: string) {
+      if (active?.job !== job || active.text === text) return;
+      active.text = text;
+      notify();
+    },
+    clear(job: Job) {
+      if (active?.job !== job) return;
+      const visible = active.text;
+      active = undefined;
+      if (visible) notify();
+    },
+  };
+}
+type PreviewStore = ReturnType<typeof previewStore>;
+
 const phases: Record<Phase, string> = {
   idle: "Dictate with this device’s microphone",
   permission: "Waiting for microphone permission…",
@@ -76,7 +145,7 @@ async function readBackend(token: string, signal: AbortSignal): Promise<Settings
   throw new DictateSettingsError("Couldn’t load Dictate settings. Try again.");
 }
 
-function Dictate({ insert, focus }: ComposerButtonProps) {
+function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scope: string; preview: PreviewStore }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [notice, setNotice] = useState("");
   const current = useRef<Job | null>(null);
@@ -95,14 +164,16 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
     return () => {
       document.removeEventListener("visibilitychange", visibilityChanged);
       window.removeEventListener("pagehide", hide);
-      if (current.current) dispose(current.current);
+      const job = current.current;
       current.current = null;
+      if (job) dispose(job);
     };
-  }, []);
+  }, [preview]);
 
   function dispose(job: Job) {
     clearTimeout(job.timer);
     job.abort.abort();
+    preview.clear(job);
   }
   function stopJob(job: Job, message = "") {
     if (current.current !== job) return;
@@ -213,7 +284,11 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
       if (document.hidden) return stopJob(job, BACKGROUNDED);
       if (backend === "openai-realtime") {
         update(job, "connecting");
-        const turn = await startRealtime(token, signal, (error) => stopJob(job, error.message));
+        const turn = await startRealtime(token, signal, (error) => stopJob(job, error.message), (snapshot) => {
+          // Stop switches the UI to working before the capture drains its last PCM.
+          // Ignore previews in that window too, not just once the socket sends Stop.
+          if (job.phase === "live" && canSendLive(job)) preview.update(job, snapshot.trim());
+        });
         if (!canSendLive(job)) return;
         const convert = resampler(job.capture.rate);
         job.realtime = turn;
@@ -223,6 +298,7 @@ function Dictate({ insert, focus }: ComposerButtonProps) {
           const frame = pcm16(convert(samples));
           if (canSendLive(job)) turn.send(frame);
         });
+        preview.begin(job, scope);
         update(job, "live");
       } else {
         job.capture.start();

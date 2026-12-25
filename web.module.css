@@ -16,6 +16,34 @@
   color: var(--semantic-color-text-danger, #c9373c);
 }
 
+.preview {
+  box-sizing: border-box;
+  inline-size: min(100%, 36rem);
+  min-inline-size: 0;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--semantic-color-border-secondary, color-mix(in srgb, currentColor 22%, transparent));
+  border-radius: 0.5rem;
+}
+
+.previewLabel {
+  display: block;
+  color: var(--semantic-color-text-secondary, currentColor);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.previewText {
+  margin-block-start: 0.2rem;
+  max-block-size: 4.2em;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
 @media (pointer: coarse), (max-width: 600px) {
   .control > button {
     min-width: 36px;

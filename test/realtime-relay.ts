@@ -16,9 +16,16 @@ class Peer extends EventEmitter {
   bufferedAmount = 0;
   sent: { type: string }[] = [];
   terminations = 0;
+  previewSendFailure?: "throw" | "callback";
 
-  send(text: string) {
+  send(text: string, callback?: (error: Error) => void) {
     const event = JSON.parse(text);
+    if (event.type === "preview" && this.previewSendFailure) {
+      const error = new Error("mock preview send failure");
+      if (this.previewSendFailure === "throw") throw error;
+      callback?.(error);
+      return;
+    }
     this.sent.push(event);
     this.emit(event.type);
   }
@@ -29,6 +36,9 @@ class Peer extends EventEmitter {
   terminate() { this.terminations++; this.close(); }
   pcm(bytes: number) { this.emit("message", Buffer.alloc(bytes), true); }
   peer(event: object) { this.emit("message", Buffer.from(JSON.stringify(event)), false); }
+  delta(delta: string) {
+    this.peer({ type: "conversation.item.input_audio_transcription.delta", item_id: "item-1", delta });
+  }
 }
 
 const secret = "fake-provider-key";
@@ -110,17 +120,67 @@ function assertClean(f: Awaited<ReturnType<typeof start>>) {
   assert.equal(f.browser.listenerCount("message"), 0);
 }
 
-test("relays PCM and one final only after Stop; cleans up the watch, sockets and lock", { timeout: 2_000 }, async () => {
+test("relays preview while recording and one final only after Stop; cleans up the watch, sockets and lock", { timeout: 2_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await start();
   const fDone = f.attach();
   await f.waitReady();
+  f.provider.delta("before PCM");
+  t.mock.timers.tick(100);
+  assert.deepEqual(f.browser.sent, [{ type: "ready" }]);
   f.browser.pcm(4);
+  f.provider.delta("Draft");
+  f.provider.delta(" text");
+  t.mock.timers.tick(100);
+  const recording = [{ type: "ready" }, { type: "preview", transcript: "Draft text" }];
+  assert.deepEqual(f.browser.sent, recording);
+  assert.deepEqual(f.provider.sent.map(({ type }) => type), ["session.update", "input_audio_buffer.append"]);
+  f.provider.delta(" pending");
   f.browser.peer({ type: "stop" });
+  t.mock.timers.tick(100); // Even while the access check delays commit, Stop suppresses the queued preview.
+  assert.deepEqual(f.browser.sent, recording);
   await new Promise<void>((resolve) => setImmediate(resolve));
+  f.provider.delta(" after Stop");
+  t.mock.timers.tick(100);
   f.providerFinal();
   await fDone;
   assert.deepEqual(f.provider.sent.map(({ type }) => type), ["session.update", "input_audio_buffer.append", "input_audio_buffer.commit"]);
-  assert.deepEqual(f.browser.sent, [{ type: "ready" }, { type: "final", transcript: "Dictated text." }]);
+  assert.deepEqual(f.browser.sent, [...recording, { type: "final", transcript: "Dictated text." }]);
+  assertClean(f);
+});
+
+test("drops congested and failed preview sends without cancelling; next snapshot contains all the deltas", { timeout: 2_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = await start();
+  const done = f.attach();
+  await f.waitReady();
+  f.browser.pcm(4);
+
+  f.browser.bufferedAmount = 128 * 1024;
+  f.provider.delta("one");
+  t.mock.timers.tick(100);
+  f.browser.bufferedAmount = 0;
+  f.browser.previewSendFailure = "throw";
+  f.provider.delta(" two");
+  t.mock.timers.tick(100);
+  f.browser.previewSendFailure = "callback";
+  f.provider.delta(" three");
+  t.mock.timers.tick(100);
+  assert.deepEqual(f.browser.sent, [{ type: "ready" }]);
+  assert.equal(f.state.releaseCount, 0);
+
+  f.browser.previewSendFailure = undefined;
+  f.provider.delta(" four");
+  t.mock.timers.tick(100);
+  f.browser.peer({ type: "stop" });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  f.providerFinal();
+  await done;
+  assert.deepEqual(f.browser.sent, [
+    { type: "ready" },
+    { type: "preview", transcript: "one two three four" },
+    { type: "final", transcript: "Dictated text." },
+  ]);
   assertClean(f);
 });
 

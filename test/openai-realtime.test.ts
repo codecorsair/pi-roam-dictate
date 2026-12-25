@@ -3,6 +3,7 @@ import { EventEmitter, getEventListeners } from "node:events";
 import { test } from "node:test";
 import { DictateFailure } from "../bridge.ts";
 import { openOpenAIRealtime, type OpenAIRealtimeSocketFactory } from "../openai-realtime.ts";
+import { MAX_REALTIME_PREVIEW_CHARS } from "../preferences.ts";
 
 const secret = "fake-openai-realtime-key";
 const key = new TextEncoder().encode(secret);
@@ -29,6 +30,7 @@ class Socket extends EventEmitter {
   created() { this.peer({ type: "session.created", session: { id: "sess_fixture" } }); }
   updated() { this.peer({ type: "session.updated", session: { id: "sess_fixture" } }); }
   ack(item_id = "item_fixture") { this.peer({ type: committedType, item_id }); }
+  delta(delta: string, item_id = "item_fixture") { this.peer({ type: deltaType, item_id, delta }); }
   transcript(transcript: string, item_id = "item_fixture", content_index = 0) {
     this.peer({ type: completedType, item_id, content_index, transcript });
   }
@@ -37,12 +39,13 @@ class Socket extends EventEmitter {
 function start(
   socket = new Socket(), signal = new AbortController().signal, options = settings,
   dial: OpenAIRealtimeSocketFactory = () => socket,
+  onPreview?: (transcript: string) => void,
 ) {
-  return { socket, signal, opening: openOpenAIRealtime(key, signal, options, dial) };
+  return { socket, signal, opening: openOpenAIRealtime(key, signal, options, dial, onPreview) };
 }
 
-async function startReady(socket?: Socket, signal?: AbortSignal) {
-  const fixture = start(socket, signal);
+async function startReady(socket?: Socket, signal?: AbortSignal, onPreview?: (transcript: string) => void) {
+  const fixture = start(socket, signal, undefined, undefined, onPreview);
   fixture.socket.created();
   fixture.socket.updated();
   return { ...fixture, turn: await fixture.opening };
@@ -121,6 +124,106 @@ test("uses GA transcription-only setup, forwards ordered PCM and one commit, and
   turn.close();
   assertClosed(socket, signal);
   await assertPending(turn.failed);
+});
+
+test("coalesces ordered deltas only from the first valid preview item, after setup and PCM", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previews: string[] = [];
+  const { socket, opening, signal } = start(undefined, undefined, undefined, undefined, (text) => previews.push(text));
+  socket.delta("before session", "too_soon");
+  socket.created();
+  socket.delta("before update", "too_soon");
+  socket.updated();
+  const turn = await opening;
+  socket.delta("before PCM", "too_soon");
+  t.mock.timers.tick(100);
+  assert.deepEqual(previews, []);
+
+  turn.append(pcm);
+  for (const invalid of [
+    { type: completedType, delta: "not a delta event" },
+    { item_id: undefined }, { item_id: null }, { item_id: "" }, { item_id: "é".repeat(100) },
+    { content_index: 1 }, { content_index: "0" }, { content_index: null },
+    { delta: undefined }, { delta: 123 }, { delta: "" },
+  ]) {
+    socket.peer({ type: deltaType, item_id: "wrong_item", delta: "ignore", ...invalid });
+  }
+  socket.peer({ type: deltaType, item_id: "item_fixture", content_index: 0, delta: "one" });
+  t.mock.timers.tick(99);
+  socket.delta(" two");
+  socket.delta(" wrong", "other_item");
+  assert.deepEqual(previews, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(previews, ["one two"]);
+  socket.delta(" three");
+  t.mock.timers.tick(100);
+  assert.deepEqual(previews, ["one two", "one two three"]);
+
+  socket.delta(" pending at finish");
+  const final = turn.finish();
+  socket.delta(" after finish");
+  t.mock.timers.tick(100);
+  assert.deepEqual(previews, ["one two", "one two three"]);
+  socket.transcript("not committed");
+  socket.transcript("Authoritative result", "different_final_item");
+  socket.ack("different_final_item");
+  assert.equal(await final, "Authoritative result");
+  assertClosed(socket, signal);
+});
+
+test("bounds preview retention and does not let a failing preview sink break the final", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previews: string[] = [];
+  const { turn, socket, signal } = await startReady(undefined, undefined, (text) => {
+    previews.push(text);
+    throw new Error("preview sink failed");
+  });
+  turn.append(pcm);
+  const prefix = "x".repeat(MAX_REALTIME_PREVIEW_CHARS - 3);
+  socket.delta(prefix);
+  socket.delta("😀a" + "x".repeat(MAX_REALTIME_PREVIEW_CHARS));
+  t.mock.timers.tick(100);
+  socket.delta("beyond cap");
+  t.mock.timers.tick(100);
+  assert.deepEqual(previews, [prefix + "😀a"]);
+  const final = turn.finish();
+  const complete = "y".repeat(MAX_REALTIME_PREVIEW_CHARS + 1);
+  socket.ack();
+  socket.transcript(complete);
+  assert.equal(await final, complete);
+  assertClosed(socket, signal);
+});
+
+test("does not send half of a surrogate pair across delta and cap boundaries", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previews: string[] = [];
+  const { socket, turn, signal } = await startReady(undefined, undefined, (text) => previews.push(text));
+  turn.append(pcm);
+  socket.delta("a\uD83D");
+  t.mock.timers.tick(100);
+  assert.deepEqual(previews, ["a"]);
+  const padding = "x".repeat(MAX_REALTIME_PREVIEW_CHARS - 4);
+  socket.delta("\uDE00" + padding + "😀");
+  t.mock.timers.tick(100);
+  assert.deepEqual(previews, ["a", "a😀" + padding]);
+  turn.close();
+  assertClosed(socket, signal);
+});
+
+test("drops scheduled previews on close and abort", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const abort of [false, true]) {
+    const previews: string[] = [];
+    const controller = new AbortController();
+    const { turn, socket, signal } = await startReady(undefined, controller.signal, (text) => previews.push(text));
+    turn.append(pcm);
+    socket.delta("queued preview");
+    if (abort) controller.abort();
+    else turn.close();
+    t.mock.timers.tick(100);
+    assert.deepEqual(previews, []);
+    assertClosed(socket, signal);
+  }
 });
 
 test("correlates completions that arrive before the commit acknowledgement", async () => {

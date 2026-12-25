@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { capture, pcm16 } from "../capture.ts";
+import { MAX_REALTIME_PREVIEW_CHARS } from "../preferences.ts";
 import { realtimeSocket, realtimeSocketURL } from "../realtime-browser.ts";
 import { resampler } from "../resampler.ts";
 import { BROWSER_RATE, REALTIME_FRAME_BYTES, REALTIME_SOCKET } from "../shared.ts";
@@ -57,11 +58,43 @@ test("gates PCM on relay ready, frames and flushes it in order, sends one exact 
   assert.equal(socket.readyState, WebSocket.CLOSED);
 });
 
+test("accepts bounded preview snapshots only while recording, without settling the final", async () => {
+  const { socket, frames, reply } = fakeSocket();
+  const snapshots: string[] = [];
+  const { ready, turn } = realtimeSocket(socket, new AbortController().signal, assert.fail, (text) => snapshots.push(text));
+  reply({ type: "preview", transcript: "before ready" });
+  assert.deepEqual(snapshots, []);
+  reply({ type: "ready" });
+  await ready;
+  turn.send(new ArrayBuffer(4));
+  const largest = "x".repeat(MAX_REALTIME_PREVIEW_CHARS);
+  reply({ type: "preview", transcript: "initial words" });
+  reply({ type: "preview", transcript: "revised words" });
+  reply({ type: "preview", transcript: largest });
+  reply({ type: "preview", transcript: `${largest}x` });
+  reply({ type: "preview", transcript: 42 });
+  reply({ type: "preview" });
+  assert.deepEqual(snapshots, ["initial words", "revised words", largest]);
+
+  const final = turn.finish();
+  let settled = false;
+  void final.then(() => { settled = true; }, () => { settled = true; });
+  reply({ type: "preview", transcript: "in flight before Stop" });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  assert.deepEqual(snapshots, ["initial words", "revised words", largest]);
+  assert.deepEqual(frames, [new ArrayBuffer(4), '{"type":"stop"}']);
+  reply({ type: "final", transcript: "authoritative words" });
+  reply({ type: "preview", transcript: "after final" });
+  assert.equal(await final, "authoritative words");
+  assert.equal(snapshots.length, 3);
+});
+
 test("cancel during setup, recording, or final wait closes the socket and suppresses late frames and finals", async () => {
   for (const phase of ["setup", "recording", "working"]) {
     const { socket, frames, reply } = fakeSocket();
     const abort = new AbortController();
-    const { ready, turn } = realtimeSocket(socket, abort.signal, assert.fail);
+    const { ready, turn } = realtimeSocket(socket, abort.signal, assert.fail, assert.fail);
     let final: Promise<string> | undefined;
     if (phase !== "setup") {
       reply({ type: "ready" });
@@ -70,7 +103,12 @@ test("cancel during setup, recording, or final wait closes the socket and suppre
       if (phase === "working") final = turn.finish();
     }
     const beforeCancel = frames.length;
+    const oldMessage = socket.onmessage;
     abort.abort();
+    // Exercise an already retained handler as well as delivery through the socket.
+    const preview = { type: "preview", transcript: "stale preview" };
+    oldMessage?.call(socket as WebSocket, new MessageEvent("message", { data: JSON.stringify(preview) }));
+    reply(preview);
     reply({ type: "ready" });
     reply({ type: "final", transcript: "stale" });
     turn.send(new ArrayBuffer(4));

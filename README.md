@@ -14,7 +14,7 @@ Save a dedicated OpenAI API key, select **OpenAI**, and click **Save settings**.
 
 ### OpenAI Realtime (opt-in)
 
-Select **OpenAI Realtime** and click **Save settings** to use `gpt-live-transcribe`. Roam streams microphone audio to OpenAI while you record and asks for the final transcript when you press Stop. No partial text is written to the draft. Cancel stops the stream and discards the result, but cannot recall audio already sent. Switch back to **OpenAI** to send audio only after Stop.
+Select **OpenAI Realtime** and click **Save settings** to use `gpt-live-transcribe`. Roam streams microphone audio to OpenAI while you record and asks for the final transcript when you press Stop. When OpenAI sends partial text, Dictate shows it below the composer as a live preview. It may change as you speak and is never written to your draft. Stop inserts only the final transcript. Cancel clears the preview, stops the stream, and discards the result, but cannot recall audio already sent. Switch back to **OpenAI** to send audio only after Stop.
 
 Both OpenAI modes share the same dedicated key, stored in Roam’s vault and used only on the Roam server. Your chat model credentials are not reused. OpenAI billing and data policies apply. The key’s project must support the selected model. Roam does not save clips to disk or automatically fall back to another mode or provider.
 
