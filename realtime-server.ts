@@ -12,6 +12,7 @@ const SETUP_MS = 15_000;
 const RECORDING_MS = (MAX_SECONDS + 5) * 1_000; // Stop has transit grace; audio itself is still capped at 60 s.
 const FINAL_MS = 30_000;
 const ACCESS_CHECK_MS = 1_000;
+const PREVIEW_RETRY_MS = 100;
 const TICKET_PARAM = "pi-roam-token"; // Roam SignIns.urlToken admission parameter.
 const TICKET_TTL_MS = 60_000;
 const MAX_PENDING_TICKETS = 64;
@@ -95,29 +96,79 @@ export function makeRealtimeServer({ browserSource, acquire, createSocket = upst
     let poll: ReturnType<typeof setTimeout> | undefined;
     let checkAccess: (() => Promise<Failure | undefined>) | undefined;
 
-    function send(value: Terminal | { type: "ready" } | { type: "preview"; transcript: string }): boolean {
+    let pendingPreview: string | undefined;
+    let previewTimer: ReturnType<typeof setTimeout> | undefined;
+    let previewBusy = false;
+
+    function send(
+      value: Terminal | { type: "ready" } | { type: "preview"; transcript: string },
+      onPreviewSent?: (sent: boolean) => void,
+    ): boolean {
       if (socket.readyState !== socket.OPEN) return false;
-      const lossy = value.type === "preview";
       // Don't stack previews in the socket's send buffer. One bounded preview
       // leaves room under the output cap even for a maximally escaped final.
-      if (lossy && socket.bufferedAmount !== 0) return false;
+      if (value.type === "preview" && socket.bufferedAmount !== 0) return false;
       const text = JSON.stringify(value);
       if (socket.bufferedAmount + Buffer.byteLength(text) > MAX_BROWSER_OUTPUT) return false;
       try {
-        socket.send(text, (error?: Error) => { if (error && !lossy) cancelled(); });
+        socket.send(text, (error?: Error) => {
+          if (onPreviewSent) onPreviewSent(!error);
+          else if (error) cancelled();
+        });
         return true;
       } catch {
         return false;
       }
     }
 
+    function clearPreview() {
+      clearTimeout(previewTimer);
+      previewTimer = undefined;
+      pendingPreview = undefined;
+    }
+
+    function retryPreview() {
+      if (phase !== "audio" || pendingPreview === undefined || previewTimer !== undefined) return;
+      previewTimer = setTimeout(() => {
+        previewTimer = undefined;
+        void flushPreview();
+      }, PREVIEW_RETRY_MS);
+    }
+
+    async function flushPreview() {
+      if (phase !== "audio" || pendingPreview === undefined || previewBusy || previewTimer !== undefined) return;
+      if (socket.bufferedAmount !== 0) return retryPreview();
+      previewBusy = true;
+      try {
+        // The owner watch and periodic check also cover silence. Like final
+        // delivery, each preview needs fresh access immediately before sending.
+        const denied = await checkAccess!();
+        if (phase !== "audio" || pendingPreview === undefined) return;
+        if (denied) return fail(denied);
+        const transcript = pendingPreview;
+        pendingPreview = undefined;
+        const sent = await new Promise<boolean>((resolve) => {
+          if (!send({ type: "preview", transcript }, resolve)) resolve(false);
+        });
+        if (!sent && phase === "audio") pendingPreview ??= transcript;
+      } catch {
+        if (phase === "audio") fail("unavailable");
+      } finally {
+        previewBusy = false;
+        retryPreview();
+      }
+    }
+
     function preview(transcript: string) {
-      if (phase === "audio") send({ type: "preview", transcript });
+      if (phase !== "audio") return;
+      pendingPreview = transcript;
+      void flushPreview();
     }
 
     function end(value?: Terminal) {
       if (phase === "done") return;
       phase = "done";
+      clearPreview();
       clearTimeout(deadline);
       clearTimeout(poll);
       ctx.abortSignal?.removeEventListener("abort", cancelled);
@@ -161,6 +212,7 @@ export function makeRealtimeServer({ browserSource, acquire, createSocket = upst
         }
         if (!totalBytes) return fail("invalid_audio");
         phase = "finalizing";
+        clearPreview();
         resetDeadline(FINAL_MS);
         void finish(upstream);
         return;

@@ -18,7 +18,7 @@ class Peer extends EventEmitter {
   terminations = 0;
   previewSendFailure?: "throw" | "callback";
 
-  send(text: string, callback?: (error: Error) => void) {
+  send(text: string, callback?: (error?: Error) => void) {
     const event = JSON.parse(text);
     if (event.type === "preview" && this.previewSendFailure) {
       const error = new Error("mock preview send failure");
@@ -28,6 +28,7 @@ class Peer extends EventEmitter {
     }
     this.sent.push(event);
     this.emit(event.type);
+    callback?.();
   }
   close() {
     this.readyState = 3;
@@ -132,6 +133,7 @@ test("relays preview while recording and one final only after Stop; cleans up th
   f.provider.delta("Draft");
   f.provider.delta(" text");
   t.mock.timers.tick(100);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   const recording = [{ type: "ready" }, { type: "preview", transcript: "Draft text" }];
   assert.deepEqual(f.browser.sent, recording);
   assert.deepEqual(f.provider.sent.map(({ type }) => type), ["session.update", "input_audio_buffer.append"]);
@@ -149,37 +151,59 @@ test("relays preview while recording and one final only after Stop; cleans up th
   assertClean(f);
 });
 
-test("drops congested and failed preview sends without cancelling; next snapshot contains all the deltas", { timeout: 2_000 }, async (t) => {
+test("retries only the latest preview after congestion or send failure, even without new deltas", { timeout: 2_000 }, async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await start();
   const done = f.attach();
   await f.waitReady();
   f.browser.pcm(4);
+  const tick = async () => {
+    t.mock.timers.tick(100);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
 
   f.browser.bufferedAmount = 128 * 1024;
   f.provider.delta("one");
-  t.mock.timers.tick(100);
+  await tick();
+  f.provider.delta(" two");
+  await tick();
   f.browser.bufferedAmount = 0;
   f.browser.previewSendFailure = "throw";
-  f.provider.delta(" two");
-  t.mock.timers.tick(100);
+  await tick();
   f.browser.previewSendFailure = "callback";
-  f.provider.delta(" three");
-  t.mock.timers.tick(100);
+  await tick();
   assert.deepEqual(f.browser.sent, [{ type: "ready" }]);
   assert.equal(f.state.releaseCount, 0);
 
   f.browser.previewSendFailure = undefined;
-  f.provider.delta(" four");
-  t.mock.timers.tick(100);
+  await tick();
   f.browser.peer({ type: "stop" });
   await new Promise<void>((resolve) => setImmediate(resolve));
   f.providerFinal();
   await done;
   assert.deepEqual(f.browser.sent, [
     { type: "ready" },
-    { type: "preview", transcript: "one two three four" },
+    { type: "preview", transcript: "one two" },
     { type: "final", transcript: "Dictated text." },
+  ]);
+  assertClean(f);
+});
+
+test("a revoked sign-in cannot receive a preview between periodic access checks", { timeout: 2_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = await start();
+  const done = f.attach();
+  await f.waitReady();
+  f.browser.pcm(4);
+  f.provider.delta("allowed");
+  t.mock.timers.tick(100);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  f.state.signedIn = false;
+  f.provider.delta(" revoked");
+  t.mock.timers.tick(100); // Well before the 1s poll.
+  await done;
+  assert.deepEqual(f.browser.sent, [
+    { type: "ready" }, { type: "preview", transcript: "allowed" }, { type: "error", code: "forbidden" },
   ]);
   assertClean(f);
 });
