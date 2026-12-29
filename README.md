@@ -45,7 +45,11 @@ With **OpenAI Realtime**, interim text appears in a separate live preview, not i
 
 Provider keys are stored in Roam’s vault and used only on the Roam server. Dictate does not reuse your chat model credentials or automatically fall back to another backend. Roam does not save clips to disk. Cloud transcription is subject to the chosen provider’s billing and data policies.
 
-For **Host service**, check for `$XDG_RUNTIME_DIR/pi-dictate.sock` (normally `/run/user/<uid>/pi-dictate.sock`). The service uses its own backend, settings, and credentials, and handles one transcription at a time.
+### Fully local transcription on Linux
+
+Follow the [Pi Dictate host-service setup](https://www.npmjs.com/package/@jbcode/pi-dictate#quick-start-fully-local-on-linux) on the machine that runs Roam. Install it with `--backend local`, then select **Host service** in Roam's Dictate settings. You do not need the Pi terminal extension or a provider API key. The browser sends the clip to your Roam host only after Stop; the host transcribes it offline.
+
+The host service runs as the same Linux user as Roam, uses PipeWire and a systemd user session, and needs an NVIDIA GPU with CUDA for the local model. If Roam can't connect, check for `$XDG_RUNTIME_DIR/pi-dictate.sock` (normally `/run/user/<uid>/pi-dictate.sock`). The service handles one transcription at a time.
 
 ## Troubleshooting
 
