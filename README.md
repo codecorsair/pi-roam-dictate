@@ -2,11 +2,13 @@
 
 Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft; you can edit it before sending. It never submits a message for you.
 
-![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.2.0/media/dictate.png)
+![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.2.1/media/dictate.png)
 
 ## Install and set up
 
 Requires Pi Roam 1.10 or later in the 1.x series and a browser with Web Audio and AudioWorklet support. On the Roam host:
+
+Tested with Pi Roam hosts on Linux, macOS (Apple silicon) and Windows. Pi Roam’s own Windows support is still in progress. The browser backends work on all three; only **Host service** is Linux-only. On Windows, Pi Roam’s key vault currently keeps its own key unencrypted, so saved API keys are protected only by your user profile’s permissions.
 
 ```sh
 pi-roam plugin install npm:@jbcode/pi-roam-dictate

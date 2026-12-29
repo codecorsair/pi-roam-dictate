@@ -97,6 +97,10 @@ function installBrowserFixtures(base: string, editor: string) {
   } });
 }
 
+// Pi Roam's own SSH plugin reports itself unavailable on Windows.
+const unexpected = <T,>(errors: readonly T[]) =>
+  errors.filter((entry) => (entry as { error?: { object?: string } }).error?.object !== "pi.ssh.access");
+
 test("Chromium previews Realtime text separately and inserts only the final on Stop", { skip: BROWSER_SKIP, timeout: 60_000 }, async () => {
   const page = await openPage({ plugins: [root, TEST_MODEL_PROVIDER], as: owner, viewport: DESKTOP }, ctx);
   const { browser, server } = page;
@@ -269,7 +273,7 @@ test("Chromium previews Realtime text separately and inserts only the final on S
       await checkDraft(inserted, [edited, inserted]);
       assert.deepEqual(await conversationEntries(), before, "Dictation inserts into the draft but not the conversation");
       assert.deepEqual(browser.errors, []);
-      assert.deepEqual(server.errors, []);
+      assert.deepEqual(unexpected(server.errors), []);
     } finally {
       await browser.evaluate(`${fixture}.cleanup()`);
     }

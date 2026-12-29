@@ -37,6 +37,16 @@ async function waitForVault(server: TestServer) {
   }, ctx);
 }
 
+// Pi Roam's own SSH plugin reports itself unavailable on Windows.
+const unexpected = <T,>(errors: readonly T[]) =>
+  errors.filter((entry) => (entry as { error?: { object?: string } }).error?.object !== "pi.ssh.access");
+
+// Roam answers 413 and closes before the upload ends; macOS and Windows may then report the reset, not the answer.
+const refusedLength = (upload: Promise<Response>) => upload.then(
+  async (response) => { await response.body?.cancel(); return response.status; },
+  (error) => { assert.match((error as { cause?: { code?: string } }).cause?.code ?? "", /^(EPIPE|ECONNRESET)$/); return 413; },
+);
+
 test("Dictate settings are owner-only, persist, and expose no credential material", { timeout: 90_000 }, async (t) => {
   let server = await testServer({ plugins: [root] }, ctx);
   try {
@@ -125,9 +135,7 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
       method: "POST", headers: { "content-type": "application/octet-stream" }, body,
     });
     await check(await recording(pcm), 200, { transcript: "Offline provider test" });
-    const tooLong = await recording(new Uint8Array(pcm.length + 2));
-    assert.equal(tooLong.status, 413);
-    await tooLong.body?.cancel();
+    assert.equal(await refusedLength(recording(new Uint8Array(pcm.length + 2))), 413);
     assert.equal(requests.length, 1);
     assert.equal(new Headers(requests[0]?.headers).get("authorization"), `Bearer ${openaiKey}`);
     const form = requests[0]?.body;
@@ -145,12 +153,10 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
 
     for (const backend of ["host", "meta"]) {
       await check(await request("settings", settingsBody({ ...defaults, backend })), 200, expected({ ...defaults, backend }, true));
-      const overOneMinute = await recording(new Uint8Array(24_000 * 2 * 60 + 2));
-      assert.equal(overOneMinute.status, 413, `${backend} still caps uploaded clips at one minute`);
-      await overOneMinute.body?.cancel();
+      assert.equal(await refusedLength(recording(new Uint8Array(24_000 * 2 * 60 + 2))), 413, `${backend} still caps uploaded clips at one minute`);
     }
     assert.equal(requests.length, 1, "Rejected clips never reach the provider");
-    assert.deepEqual(server.errors, []);
+    assert.deepEqual(unexpected(server.errors), []);
   } finally {
     await server.close(ctx);
   }
@@ -215,7 +221,7 @@ test("Realtime requires opt-in, same-origin ownership, and one-use socket admiss
       socket.once("unexpected-response", (_req: unknown, response: IncomingMessage) => { response.resume(); resolve(response.statusCode ?? 0); });
     });
     assert.equal(replay, 401);
-    assert.deepEqual(server.errors, []);
+    assert.deepEqual(unexpected(server.errors), []);
   } finally {
     await server.close(ctx);
   }
@@ -274,7 +280,7 @@ test("Dictate preferences and both credential controls work at desktop and phone
     await see("OpenAI API key removed.");
     await see("Meta API key saved.");
     assert.deepEqual(browser.errors, []);
-    assert.deepEqual(page.server.errors, []);
+    assert.deepEqual(unexpected(page.server.errors), []);
   } finally {
     await page.close(ctx);
   }

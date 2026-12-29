@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { transcribe, toLocalRate } from "../bridge.ts";
@@ -10,7 +10,8 @@ import { transcribe, toLocalRate } from "../bridge.ts";
 type Frame = { type: string; requestId: string; generationId?: string; pcm?: string };
 async function withSocket(run: (path: string) => Promise<void>, accept: (socket: Socket, frame: Frame) => void) {
   const dir = await mkdtemp(join(tmpdir(), "roam-dictate-test-"));
-  const path = join(dir, "service.sock");
+  // Windows' Node listens on named pipes, not socket files.
+  const path = process.platform === "win32" ? `\\\\.\\pipe\\${basename(dir)}` : join(dir, "service.sock");
   const server = createServer((socket) => {
     socket.on("error", () => socket.destroy());
     createInterface({ input: socket }).on("error", () => socket.destroy()).on("line", (line) => accept(socket, JSON.parse(line)));

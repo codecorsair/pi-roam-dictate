@@ -1,6 +1,6 @@
 {
   "name": "@jbcode/pi-roam-dictate",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "type": "module",
   "peerDependencies": {
     "@earendil-works/pi-roam": "^1.10.0"
