@@ -1,37 +1,58 @@
-# Dictate
+# Dictate for Pi Roam
 
-Use the microphone beside Send. Click once to start recording, then click the stop square to transcribe. Review the inserted text in the draft and send it yourself. Click Stop within 60 seconds: if the limit is reached without a Stop press, no transcript is inserted. Clip modes send no audio before Stop; the optional Realtime mode sends it during capture. During transcription, the × discards the result. Leaving the composer cancels the current operation; backgrounding the page during recording discards the clip.
+Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft; you can edit it before sending. It never submits a message for you.
 
-## Setup
+![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.1.0/media/dictate.png)
 
-1. Install from the repository root: `pi-roam plugin install "$(pwd)/roam-plugins/dictate"`.
-2. Sign in to Roam as its owner. In Coding, open **Settings → Things → Dictate** and choose a transcription backend below.
-3. Reload existing Roam tabs and allow microphone access when prompted. Use your normal HTTPS Roam address on a phone or `http://localhost` / `http://127.0.0.1` on the host. Your browser needs Web Audio and AudioWorklet.
+## Install and set up
 
-### OpenAI (clip upload)
+Requires Pi Roam 1.10 or later in the 1.x series and a browser with Web Audio and AudioWorklet support. On the Roam host:
 
-Save a dedicated OpenAI API key, select **OpenAI**, and click **Save settings**. Dictate uses `gpt-transcribe` for clips; it replaces the retiring `gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, and `whisper-1` choices without changing your backend, key, or transcription hints. Set an optional two-letter language hint and context for names or technical terms. The clip is sent to OpenAI only after you click Stop.
+```sh
+pi-roam plugin install npm:@jbcode/pi-roam-dictate
+```
 
-### OpenAI Realtime (opt-in)
+You can also paste `npm:@jbcode/pi-roam-dictate` into **Add plugin** on Roam’s Plugins page.
 
-Select **OpenAI Realtime** and click **Save settings** to use `gpt-live-transcribe`. Roam streams microphone audio to OpenAI while you record and asks for the final transcript when you press Stop. When OpenAI sends partial text, Dictate shows it below the composer as a live preview. It may change as you speak and is never written to your draft. Stop inserts only the final transcript. Cancel clears the preview, stops the stream, and discards the result, but cannot recall audio already sent. Switch back to **OpenAI** to send audio only after Stop.
+### Quick install with your agent
 
-Both OpenAI modes share the same dedicated key, stored in Roam’s vault and used only on the Roam server. Your chat model credentials are not reused. OpenAI billing and data policies apply. The key’s project must support the selected model. Roam does not save clips to disk or automatically fall back to another mode or provider.
+Paste into a Roam chat:
 
-### Meta (no host service or local model)
+> Install `npm:@jbcode/pi-roam-dictate` on this Pi from the public npm registry and verify that `jbcode.dictate` is loaded. Report any permission, dependency, or restart requirement. Leave backend selection and API keys to the owner in Dictate settings.
 
-Save a dedicated Meta Model API key in the **Meta** section, then select **Meta** and click **Save settings**. The model is `muse-voice-transcribe-1.0`. The key is stored in Roam’s vault independently of the OpenAI key. OpenAI settings do not apply to Meta.
+For agents: use `pi__control__plugins__install` with `source: "npm:@jbcode/pi-roam-dictate"` if available. Otherwise, on the target Pi’s host, run `pi-roam plugin install npm:@jbcode/pi-roam-dictate --yes` after the user explicitly requests installation. Check the result with `pi__control__plugins__list` or `pi-roam plugin list --json`. If the install is blocked, report what needs attention rather than changing the Pi’s settings.
 
-The browser does not send audio while recording. After you click Stop, Roam sends the clip to Meta’s public Voice API at roughly playback speed, so transcription may take about as long as the clip plus processing. Only the final transcript goes into the draft. Meta’s billing and data policies apply; there is no fallback to a different backend.
+## Configure Dictate
 
-### Host service (default)
+1. Sign in as the Roam owner. Open **Settings → Things → Dictate** in Coding.
+2. Choose a [transcription backend](#choose-a-transcription-backend) and save its settings. For a cloud backend, save a dedicated provider API key.
+3. Reload existing tabs and grant microphone access when prompted. Use your normal HTTPS Roam address, or `http://localhost` or `http://127.0.0.1` on the host itself.
 
-The **Host service** backend preserves the existing setup. Run Roam and the browser-enabled `pi-dictate` service on the same Linux host under the same user. To update an existing service without changing its configured backend, run `./services/dictate/install.sh install`. For first-time setup, see the [installer instructions](../../extensions/dictate/README.md). The socket must be at `$XDG_RUNTIME_DIR/pi-dictate.sock` (or `/run/user/<uid>/pi-dictate.sock`).
+## Record a draft
 
-The plugin forwards the clip over the Unix socket. The service's own backend and credentials apply; the Roam keys, model, language, and hints do not. Local inference keeps audio on the browser and host, while cloud backends send it to their provider. In this mode the service allows one active job across browser and terminal clients. Roam settings do not change terminal dictation in either mode.
+Click the microphone beside **Send**, speak, and click the stop square within 60 seconds. Check the inserted text and send when ready. If time runs out without a Stop press, no transcript is inserted. Use **×** to discard a pending result. Leaving the composer cancels the operation, and backgrounding the page while recording discards the clip.
+
+With **OpenAI Realtime**, interim text appears in a separate live preview, not in the draft. Stop inserts only the final transcript. Cancel discards the preview but can’t recall audio already sent to the provider.
+
+## Choose a transcription backend
+
+| Backend | What you need | When audio leaves the browser |
+| --- | --- | --- |
+| **OpenAI** | A dedicated OpenAI API key with access to `gpt-transcribe`. Supports an optional two-letter language hint and context for names or technical terms. | After Stop. Roam uploads the clip to OpenAI. |
+| **OpenAI Realtime** | The same OpenAI key, with access to `gpt-live-transcribe`. | During recording. Roam relays audio to OpenAI and shows interim text when available. |
+| **Meta** | A dedicated Meta Model API key with access to `muse-voice-transcribe-1.0`. | After Stop. Roam forwards the clip to Meta at roughly playback speed. |
+| **Host service** (default) | A browser-enabled `pi-dictate` **service** on the same Linux host as Roam, running as the same user. | After Stop. Roam hands the clip to the service over a local Unix socket; that service determines whether transcription is local or cloud-based. |
+
+Provider keys are stored in Roam’s vault and used only on the Roam server. Dictate does not reuse your chat model credentials or automatically fall back to another backend. Roam does not save clips to disk. Cloud transcription is subject to the chosen provider’s billing and data policies.
+
+For **Host service**, check for `$XDG_RUNTIME_DIR/pi-dictate.sock` (normally `/run/user/<uid>/pi-dictate.sock`). The service uses its own backend, settings, and credentials, and handles one transcription at a time.
 
 ## Troubleshooting
 
-Reload any Roam tabs that were open when you installed or enabled the plugin. A tab can pick up the new button before its page security policy allows the microphone's audio worklet to load. If the browser console says `capture.js` was blocked by Content Security Policy, reload the page and try again. Do not disable the browser's security policy.
+- **No microphone or recording won’t start:** Check browser permission and use HTTPS or a loopback address. Reload any tabs that were open when Dictate was enabled, especially if the console reports a Content Security Policy error loading `capture.js`. Don’t disable the browser’s security policy.
+- **Host service unavailable:** Check that the socket exists and that Roam and the service are running as the same user, or select a direct provider in Dictate settings.
+- **The provider rejects transcription:** Confirm the saved key’s project has access to the selected model. Switch from Realtime to OpenAI clip mode if your project only has access to `gpt-transcribe`.
 
-To disable the button and endpoint, run `pi-roam plugin off jbcode.dictate`. The standard Pi extension still works without the Roam plugin. Remove both keys in Dictate settings first if you also want to delete the saved credentials.
+To disable: `pi-roam plugin off jbcode.dictate`. Remove any saved keys in Dictate settings first if you want to delete them.
+
+MIT license.

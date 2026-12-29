@@ -1,9 +1,46 @@
 {
   "name": "@jbcode/pi-roam-dictate",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "peerDependencies": {
     "@earendil-works/pi-roam": "^1.10.0"
+  },
+  "description": "Pi Roam plugin: dictate into the composer with your browser microphone.",
+  "license": "MIT",
+  "keywords": [
+    "pi-roam-plugin"
+  ],
+  "files": [
+    "plugin.json",
+    "plugin.ts",
+    "bridge.ts",
+    "capture.ts",
+    "credential-removal.ts",
+    "meta.ts",
+    "openai-realtime.ts",
+    "openai.ts",
+    "preferences.ts",
+    "processor.ts",
+    "realtime-browser.ts",
+    "realtime-server.ts",
+    "resampler.ts",
+    "server.ts",
+    "settings-server.ts",
+    "settings-web.tsx",
+    "settings.ts",
+    "shared.ts",
+    "web.module.css",
+    "web.tsx",
+    "README.md",
+    "LICENSE",
+    "media/dictate.png"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codecorsair/pi-roam-releases.git"
   }
 }

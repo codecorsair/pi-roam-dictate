@@ -12,7 +12,7 @@ import { DictateSettingsKind } from "../settings.ts";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const base = "/x/jbcode.dictate";
 const editor = "[contenteditable=true]";
-const draft = "Keep this draft.";
+const draft = process.env.DICTATE_SHOT ? "Draft the release notes." : "Keep this draft.";
 const preview = "[data-dictate-preview]";
 const finalText = "Offline final transcript.";
 const mic = (phase: string) => `[data-dictate-phase=${phase}]`;
@@ -176,8 +176,10 @@ test("Chromium previews Realtime text separately and inserts only the final on S
       await startLive(0);
       await previewGone();
       const desktopWidth = await composerWidth();
-      await receive(0, { type: "preview", transcript: "A tentative phrase." });
-      await previewContains("A tentative phrase.");
+      const interim = "Mention the new keyboard shortcuts.";
+      await receive(0, { type: "preview", transcript: interim });
+      await previewContains(interim);
+      if (process.env.DICTATE_SHOT) await browser.screenshot(process.env.DICTATE_SHOT);
       await checkDraft(draft, []);
       await browser.evaluate(`(() => {
         const field = document.querySelector(${JSON.stringify(editor)});
