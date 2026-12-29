@@ -1,9 +1,9 @@
+import { BROWSER_RATE as RATE, OPENAI_CLIP_MAX_SECONDS, pcmBytes } from "./audio-limits.ts";
 import { DictateFailure } from "./bridge.ts";
 import { DEFAULT_OPENAI_MODEL, isLanguage, MAX_PROMPT_LENGTH } from "./preferences.ts";
 
 const ENDPOINT = "https://api.openai.com/v1/audio/transcriptions";
-const RATE = 24_000;
-const MAX_PCM_BYTES = RATE * 2 * 60; // Same 60-second limit as the browser upload.
+const MAX_PCM_BYTES = pcmBytes(OPENAI_CLIP_MAX_SECONDS);
 const MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_TRANSCRIPT_BYTES = 32 * 1024; // Same transcript byte limit as the socket bridge.
 const MAX_TRANSCRIPT_CHARS = 16 * 1024;

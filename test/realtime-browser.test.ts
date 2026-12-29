@@ -193,7 +193,7 @@ test("prepares audio in the gesture, gates worklet connection, and drains captur
   reply({ type: "ready" });
   await ready;
   const convert = resampler(microphone.rate);
-  microphone.start((input) => turn.send(pcm16(convert(input))));
+  microphone.start(60, (input) => turn.send(pcm16(convert(input))));
   const draining = microphone.drain();
   assert.ok(events.includes("source"));
   assert.ok(events.indexOf("mic-stop") < events.indexOf("draining"));

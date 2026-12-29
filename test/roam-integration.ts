@@ -14,7 +14,7 @@ import { DictateSettingsKind } from "../settings.ts";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const openaiKey = "test-openai-key-not-a-credential";
 const metaKey = "test-meta.key+not/a~credential==";
-const original = { backend: "host", model: "gpt-transcribe", language: "", prompt: "" };
+const defaults = { backend: "openai", model: "gpt-transcribe", language: "", prompt: "" };
 const selection = { backend: "meta", model: "gpt-transcribe", language: "fr", prompt: "Example vocabulary" };
 
 function settingsBody(value: typeof selection): RequestInit {
@@ -66,7 +66,10 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     };
     const forbidden = { code: "forbidden" };
 
-    await check(await request("settings"), 200, expected(original));
+    await check(await request("settings"), 200, expected(defaults));
+    await check(await request("transcribe", {
+      method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(4),
+    }), 412, { code: "openai_key_missing" });
     const anonymous = await request("settings", {}, { token: null });
     await anonymous.body?.cancel();
     assert.equal(anonymous.status, 401);
@@ -77,10 +80,10 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     await check(await request("settings", settingsBody(selection), { origin: "https://elsewhere.invalid" }), 403, "Forbidden");
     await check(await request("key", keyBody(openaiKey), { browser: false }), 403, forbidden);
     await check(await request("meta-key", keyBody(metaKey), { token: strangerToken }), 403, forbidden);
-    await check(await request("settings"), 200, expected(original));
+    await check(await request("settings"), 200, expected(defaults));
 
     await check(await request("settings", settingsBody(selection)), 200, expected(selection));
-    await check(await request("settings", settingsBody({ ...original, model: "not-an-openai-model" })), 400, { code: "invalid_settings" });
+    await check(await request("settings", settingsBody({ ...defaults, model: "not-an-openai-model" })), 400, { code: "invalid_settings" });
     await check(await request("key", keyBody(openaiKey)), 200, expected(selection, true));
     await check(await request("meta-key", keyBody(metaKey)), 200, expected(selection, true, true));
     await check(await request("settings"), 200, expected(selection, true, true));
@@ -115,9 +118,16 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
       requests.push(init ?? {});
       return Promise.resolve(Response.json({ text: "Offline provider test" }));
     });
-    await check(await request("transcribe", {
-      method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(4),
-    }), 200, { transcript: "Offline provider test" });
+    const pcm = Buffer.alloc(24_000 * 2 * 300);
+    pcm.writeInt16LE(-123, 0);
+    pcm.writeInt16LE(789, pcm.length - 2);
+    const recording = (body: BodyInit) => request("transcribe", {
+      method: "POST", headers: { "content-type": "application/octet-stream" }, body,
+    });
+    await check(await recording(pcm), 200, { transcript: "Offline provider test" });
+    const tooLong = await recording(new Uint8Array(pcm.length + 2));
+    assert.equal(tooLong.status, 413);
+    await tooLong.body?.cancel();
     assert.equal(requests.length, 1);
     assert.equal(new Headers(requests[0]?.headers).get("authorization"), `Bearer ${openaiKey}`);
     const form = requests[0]?.body;
@@ -126,6 +136,20 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     assert.equal(form.get("language"), null);
     assert.deepEqual(form.getAll("languages[]"), [openai.language]);
     assert.equal(form.get("prompt"), openai.prompt);
+    const file = form.get("file");
+    assert.ok(file instanceof File);
+    const wav = Buffer.from(await file.arrayBuffer());
+    assert.equal(wav.readUInt32LE(24), 24_000);
+    assert.equal(wav.readUInt32LE(40), pcm.length);
+    assert.deepEqual(wav.subarray(44), pcm);
+
+    for (const backend of ["host", "meta"]) {
+      await check(await request("settings", settingsBody({ ...defaults, backend })), 200, expected({ ...defaults, backend }, true));
+      const overOneMinute = await recording(new Uint8Array(24_000 * 2 * 60 + 2));
+      assert.equal(overOneMinute.status, 413, `${backend} still caps uploaded clips at one minute`);
+      await overOneMinute.body?.cancel();
+    }
+    assert.equal(requests.length, 1, "Rejected clips never reach the provider");
     assert.deepEqual(server.errors, []);
   } finally {
     await server.close(ctx);
@@ -157,7 +181,7 @@ test("Realtime requires opt-in, same-origin ownership, and one-use socket admiss
     await expectStatus(await ticket(server.token(stranger)), 403);
     await expectStatus(await ticket(token, "https://elsewhere.invalid"), 403);
     await expectStatus(await ticket(), 409);
-    await expectStatus(await request("settings", settingsBody({ ...original, backend: "openai-realtime" })), 200);
+    await expectStatus(await request("settings", settingsBody({ ...defaults, backend: "openai-realtime" })), 200);
     await expectStatus(await request("transcribe", {
       method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(4),
     }), 409);
@@ -170,7 +194,7 @@ test("Realtime requires opt-in, same-origin ownership, and one-use socket admiss
     assert.match(url, /^\/x\/jbcode\.dictate\/realtime\?/);
     assert.ok(!url.includes(token) && !url.includes(openaiKey));
     // Change mode and remove the key before attaching. This exercises stale tickets with no OpenAI socket or audio.
-    await expectStatus(await request("settings", settingsBody(original)), 200);
+    await expectStatus(await request("settings", settingsBody(defaults)), 200);
     await expectStatus(await request("key", { method: "DELETE" }), 200);
     const address = new URL(url, origin);
     address.protocol = "ws:";

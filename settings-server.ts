@@ -15,7 +15,6 @@ const fields = {
 const rows = dictatePlugin.table("settings", { version: 1, columns: { thing: ThingId, backend: str<Settings["backend"]>(), language: str(), prompt: str(), token: str(), removing: bool() }, key: ["thing"] });
 // Leave the installed v1 table intact; old stored clip model IDs are deliberately replaced on read.
 const providers = dictatePlugin.table("provider-settings", { version: 1, columns: { thing: ThingId, model: str(), metaToken: str(), metaRemoving: bool() }, key: ["thing"] });
-const defaults: Selection = { backend: "host", model: DEFAULT_OPENAI_MODEL, language: "", prompt: "", token: "", removing: false, metaToken: "", metaRemoving: false };
 const Store = dictatePlugin.local("settings-store", {
   version: 1,
   params: {},
@@ -88,7 +87,7 @@ export function serveSettings(
       const row = await tx.get(table, { thing });
       const provider = await tx.get(providerTable, { thing });
       return {
-        backend: row?.backend ?? defaults.backend, language: row?.language ?? "", prompt: row?.prompt ?? "",
+        backend: row?.backend ?? "openai", language: row?.language ?? "", prompt: row?.prompt ?? "",
         token: row?.token ?? "", removing: row?.removing ?? false,
         model: DEFAULT_OPENAI_MODEL, metaToken: provider?.metaToken ?? "", metaRemoving: provider?.metaRemoving ?? false,
       };

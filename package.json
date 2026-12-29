@@ -1,6 +1,6 @@
 {
   "name": "@jbcode/pi-roam-dictate",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "peerDependencies": {
     "@earendil-works/pi-roam": "^1.10.0"
@@ -13,6 +13,7 @@
   "files": [
     "plugin.json",
     "plugin.ts",
+    "audio-limits.ts",
     "bridge.ts",
     "capture.ts",
     "credential-removal.ts",

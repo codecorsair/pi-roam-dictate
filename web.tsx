@@ -3,6 +3,7 @@ import { defineFacet, PAGE_SIGN_IN_STORAGE, Translations } from "@earendil-works
 import { thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { recordingSeconds } from "./audio-limits.ts";
 import { capture, pcm16, type Capture } from "./capture.ts";
 import { RealtimeBrowserError, startRealtime, type RealtimeTurn } from "./realtime-browser.ts";
 import { resampler } from "./resampler.ts";
@@ -71,6 +72,7 @@ type Job = {
   phase: Phase;
   capture?: Capture;
   realtime?: RealtimeTurn;
+  maxSeconds: number;
   liveDeadline?: number;
   timer?: number;
 };
@@ -109,12 +111,13 @@ const phases: Record<Phase, string> = {
   idle: "Dictate with this device’s microphone",
   permission: "Waiting for microphone permission…",
   connecting: "Connecting to realtime dictation…",
-  recording: `Recording · ${MAX_SECONDS}s max`,
+  recording: "Recording",
   live: `Recording live · ${MAX_SECONDS}s max`,
   working: "Transcribing…",
 };
 const isRecording = (phase: Phase) => phase === "recording" || phase === "live";
-const LIMIT_REACHED = `Clip discarded. Stop within ${MAX_SECONDS} seconds to transcribe.`;
+const limitLabel = (seconds: number) => seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
+const limitReached = (seconds: number) => `Clip discarded. Stop within ${limitLabel(seconds)} to transcribe.`;
 const BACKGROUNDED = "Recording discarded when you left the page.";
 const errors: Record<number, string> = {
   401: "Sign in again to dictate.",
@@ -241,7 +244,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
   function canSendLive(job: Job) {
     if (current.current !== job || job.abort.signal.aborted) return false;
     if (document.hidden) stopJob(job, BACKGROUNDED);
-    else if (job.liveDeadline !== undefined && performance.now() >= job.liveDeadline) stopJob(job, LIMIT_REACHED);
+    else if (job.liveDeadline !== undefined && performance.now() >= job.liveDeadline) stopJob(job, limitReached(job.maxSeconds));
     return current.current === job;
   }
 
@@ -262,14 +265,14 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       setNotice("This browser does not support microphone dictation.");
       return;
     }
-    const job: Job = { phase: "permission", abort: new AbortController() };
+    const job: Job = { phase: "permission", abort: new AbortController(), maxSeconds: MAX_SECONDS };
     current.current = job;
     setNotice("");
     update(job, "permission");
     // A clip reaching its cap without explicit Stop must never upload. A live
     // turn hitting the cap must not send any more audio or issue Stop.
     const reachedLimit = () => {
-      if (job.realtime || job.phase !== "working") stopJob(job, LIMIT_REACHED);
+      if (job.realtime || job.phase !== "working") stopJob(job, limitReached(job.maxSeconds));
     };
     try {
       const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);
@@ -282,6 +285,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       const [backend] = await Promise.all([readBackend(token, signal), job.capture.ready]);
       if (current.current !== job) return;
       if (document.hidden) return stopJob(job, BACKGROUNDED);
+      job.maxSeconds = recordingSeconds(backend);
       if (backend === "openai-realtime") {
         update(job, "connecting");
         const turn = await startRealtime(token, signal, (error) => stopJob(job, error.message), (snapshot) => {
@@ -293,7 +297,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
         const convert = resampler(job.capture.rate);
         job.realtime = turn;
         job.liveDeadline = performance.now() + MAX_SECONDS * 1000;
-        job.capture.start((samples) => {
+        job.capture.start(job.maxSeconds, (samples) => {
           if (!canSendLive(job)) return;
           const frame = pcm16(convert(samples));
           if (canSendLive(job)) turn.send(frame);
@@ -301,11 +305,11 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
         preview.begin(job, scope);
         update(job, "live");
       } else {
-        job.capture.start();
+        job.capture.start(job.maxSeconds);
         update(job, "recording");
       }
       clearTimeout(job.timer);
-      job.timer = window.setTimeout(reachedLimit, MAX_SECONDS * 1000);
+      job.timer = window.setTimeout(reachedLimit, job.maxSeconds * 1000);
     } catch (error) {
       if (error instanceof DictateSettingsError || error instanceof RealtimeBrowserError) {
         const message = error instanceof RealtimeBrowserError && error.status ? errors[error.status] ?? error.message : error.message;
@@ -320,7 +324,9 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
 
   const recording = isRecording(phase);
   const label = phase === "idle" ? phases.idle : recording ? "Stop recording and transcribe" : "Cancel dictation";
-  const status = notice || (phase === "idle" ? "" : phases[phase]);
+  const status = notice || (phase === "idle" ? "" : phase === "recording"
+    ? `Recording · ${limitLabel(current.current?.maxSeconds ?? MAX_SECONDS)} max`
+    : phases[phase]);
   return (
     <span className={styles.control}>
       <span className={styles.status} role="status" aria-live="polite">{status}</span>

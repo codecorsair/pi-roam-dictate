@@ -1,4 +1,4 @@
-import { BROWSER_RATE, CAPTURE_NAME, CAPTURE_PROCESSOR, MAX_SECONDS } from "./shared.ts";
+import { BROWSER_RATE, CAPTURE_NAME, CAPTURE_PROCESSOR } from "./shared.ts";
 
 export function pcm16(samples: Float32Array): ArrayBuffer {
   const result = new ArrayBuffer(samples.length * 2);
@@ -13,7 +13,7 @@ export function pcm16(samples: Float32Array): ArrayBuffer {
 export type Capture = {
   readonly rate: number;
   readonly ready: Promise<void>;
-  readonly start: (onSamples?: (samples: Float32Array) => void) => void;
+  readonly start: (maxSeconds: number, onSamples?: (samples: Float32Array) => void) => void;
   readonly drain: () => Promise<void>;
   readonly finish: () => Promise<ArrayBuffer>;
 };
@@ -26,7 +26,6 @@ export function capture(signal: AbortSignal, full: () => void, lost: () => void)
   let node: AudioWorkletNode | undefined;
   let samples: Float32Array[] = [];
   let count = 0;
-  const limit = Math.floor(audio.sampleRate * MAX_SECONDS);
   let ended = false;
   let stopping = false;
   let closing = false;
@@ -97,10 +96,13 @@ export function capture(signal: AbortSignal, full: () => void, lost: () => void)
   return {
     ready,
     rate: audio.sampleRate,
-    start: (onSamples) => {
+    start: (maxSeconds, onSamples) => {
+      const limit = Math.floor(audio.sampleRate * maxSeconds);
       signal.throwIfAborted();
       source = audio.createMediaStreamSource(stream!);
-      node = new AudioWorkletNode(audio, CAPTURE_NAME, { channelCount: 1, channelCountMode: "explicit" });
+      node = new AudioWorkletNode(audio, CAPTURE_NAME, {
+        channelCount: 1, channelCountMode: "explicit", processorOptions: { maxSeconds },
+      });
       node.port.onmessage = ({ data }: MessageEvent<unknown>) => {
         if (signal.aborted) return;
         if (data === "end") {

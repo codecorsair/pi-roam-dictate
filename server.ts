@@ -2,7 +2,8 @@ import { defineFacet } from "@earendil-works/pi-roam/v1";
 import { Http, type HttpRequest } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { DictateFailure, transcribe } from "./bridge.ts";
-import { CAPTURE_PROCESSOR, MAX_BYTES, PCM_TYPE, TRANSCRIBE } from "./shared.ts";
+import { pcmBytes, recordingSeconds } from "./audio-limits.ts";
+import { CAPTURE_PROCESSOR, PCM_TYPE, TRANSCRIBE } from "./shared.ts";
 import { processor } from "./processor.ts";
 import { makeRealtimeServer } from "./realtime-server.ts";
 import { transcribeMeta } from "./meta.ts";
@@ -41,8 +42,12 @@ export default defineFacet((host, self) => {
           const release = acquire();
           if (!release) return response(409, "busy");
           try {
+            const initial = await selection(ctx);
+            if (!initial) return response(503, "unavailable");
+            const before = initial.selected.backend;
+            if (before === "openai-realtime") return response(409, "mode_changed");
             const pieces: Uint8Array[] = [];
-            for await (const piece of request.body(MAX_BYTES)) pieces.push(piece);
+            for await (const piece of request.body(pcmBytes(recordingSeconds(before)))) pieces.push(piece);
             const clip = Buffer.concat(pieces);
             if (clip.length < 4 || clip.length % 2) return response(400, "invalid_audio");
             if (!(await isOwner(ctx))) return response(403, "forbidden");
@@ -50,7 +55,7 @@ export default defineFacet((host, self) => {
             if (!current) return response(503, "unavailable");
             const signal = ctx.abortSignal ?? new AbortController().signal;
             const { backend, language, prompt, token, removing, metaToken, metaRemoving } = current.selected;
-            if (backend === "openai-realtime") return response(409, "mode_changed");
+            if (backend !== before) return response(409, "mode_changed");
             let transcript: string;
             if (backend !== "host") {
               const activeToken = backend === "meta" ? metaToken : token;

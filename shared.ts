@@ -1,4 +1,5 @@
 import type { Backend, DEFAULT_OPENAI_MODEL } from "./preferences.ts";
+import { MAX_SECONDS, pcmBytes } from "./audio-limits.ts";
 import { dictatePlugin } from "./plugin.ts";
 export const TRANSCRIBE = dictatePlugin.route("transcribe");
 export const REALTIME_TICKET = dictatePlugin.route("realtime-ticket");
@@ -6,9 +7,8 @@ export const REALTIME_SOCKET = dictatePlugin.route("realtime");
 export const REALTIME_FRAME_BYTES = 16 * 1024;
 export const CAPTURE_PROCESSOR = dictatePlugin.route("capture.js");
 export const CAPTURE_NAME = "jbcode-dictate-capture";
-export const BROWSER_RATE = 24_000;
-export const MAX_SECONDS = 60;
-export const MAX_BYTES = BROWSER_RATE * MAX_SECONDS * 2;
+export { BROWSER_RATE, MAX_SECONDS } from "./audio-limits.ts";
+export const MAX_BYTES = pcmBytes(MAX_SECONDS);
 export const PCM_TYPE = "application/octet-stream";
 export const SOURCE_HEADER = "x-dictate-source";
 

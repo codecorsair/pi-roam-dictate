@@ -79,7 +79,7 @@ test("sends only nonempty language and prompt fields and accepts an empty transc
 test("invalid inputs and an already-aborted caller never reach the transport", async () => {
   let calls = 0;
   const fetcher: typeof fetch = async () => { calls++; return Response.json({ text: "unexpected" }); };
-  for (const size of [0, 2, 5, 24_000 * 2 * 60 + 2]) {
+  for (const size of [0, 2, 5, 24_000 * 2 * 300 + 2]) {
     await assert.rejects(transcribeOpenAI(key, new Uint8Array(size), signal, undefined, fetcher), failure("failed"));
   }
   for (const invalid of [new Uint8Array(), encoder.encode(`${token}\n`)]) {

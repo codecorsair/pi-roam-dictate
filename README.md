@@ -2,7 +2,7 @@
 
 Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft; you can edit it before sending. It never submits a message for you.
 
-![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.1.0/media/dictate.png)
+![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.2.0/media/dictate.png)
 
 ## Install and set up
 
@@ -25,12 +25,12 @@ For agents: use `pi__control__plugins__install` with `source: "npm:@jbcode/pi-ro
 ## Configure Dictate
 
 1. Sign in as the Roam owner. Open **Settings → Things → Dictate** in Coding.
-2. Choose a [transcription backend](#choose-a-transcription-backend) and save its settings. For a cloud backend, save a dedicated provider API key.
+2. New setups default to **OpenAI** clip mode. Save a dedicated OpenAI API key, or choose a different [transcription backend](#choose-a-transcription-backend). Upgrades keep your saved backend.
 3. Reload existing tabs and grant microphone access when prompted. Use your normal HTTPS Roam address, or `http://localhost` or `http://127.0.0.1` on the host itself.
 
 ## Record a draft
 
-Click the microphone beside **Send**, speak, and click the stop square within 60 seconds. Check the inserted text and send when ready. If time runs out without a Stop press, no transcript is inserted. Use **×** to discard a pending result. Leaving the composer cancels the operation, and backgrounding the page while recording discards the clip.
+Click the microphone beside **Send**, speak, and click the stop square before the recording limit. **OpenAI** clip mode allows up to five minutes; **OpenAI Realtime**, **Meta**, and **Host service** allow up to one minute. Check the inserted text and send when ready. If time runs out without a Stop press, no transcript is inserted. Use **×** to discard a pending result. Leaving the composer cancels the operation, and backgrounding the page while recording discards the clip.
 
 With **OpenAI Realtime**, interim text appears in a separate live preview, not in the draft. Stop inserts only the final transcript. Cancel discards the preview but can’t recall audio already sent to the provider.
 
@@ -38,10 +38,10 @@ With **OpenAI Realtime**, interim text appears in a separate live preview, not i
 
 | Backend | What you need | When audio leaves the browser |
 | --- | --- | --- |
-| **OpenAI** | A dedicated OpenAI API key with access to `gpt-transcribe`. Supports an optional two-letter language hint and context for names or technical terms. | After Stop. Roam uploads the clip to OpenAI. |
+| **OpenAI** (default) | A dedicated OpenAI API key with access to `gpt-transcribe`. Supports an optional two-letter language hint and context for names or technical terms. | After Stop. Roam uploads the clip to OpenAI. |
 | **OpenAI Realtime** | The same OpenAI key, with access to `gpt-live-transcribe`. | During recording. Roam relays audio to OpenAI and shows interim text when available. |
 | **Meta** | A dedicated Meta Model API key with access to `muse-voice-transcribe-1.0`. | After Stop. Roam forwards the clip to Meta at roughly playback speed. |
-| **Host service** (default) | A browser-enabled `pi-dictate` **service** on the same Linux host as Roam, running as the same user. | After Stop. Roam hands the clip to the service over a local Unix socket; that service determines whether transcription is local or cloud-based. |
+| **Host service** | A browser-enabled `pi-dictate` **service** on the same Linux host as Roam, running as the same user. | After Stop. Roam hands the clip to the service over a local Unix socket; that service determines whether transcription is local or cloud-based. |
 
 Provider keys are stored in Roam’s vault and used only on the Roam server. Dictate does not reuse your chat model credentials or automatically fall back to another backend. Roam does not save clips to disk. Cloud transcription is subject to the chosen provider’s billing and data policies.
 

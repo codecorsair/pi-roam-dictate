@@ -1,11 +1,14 @@
-import { CAPTURE_NAME, MAX_SECONDS } from "./shared.ts";
+import { MAX_SECONDS, OPENAI_CLIP_MAX_SECONDS } from "./audio-limits.ts";
+import { CAPTURE_NAME } from "./shared.ts";
 
 // Runs in AudioWorkletGlobalScope, not the page bundle. Input is downmixed by Web Audio.
 export const processor = `
 class Capture extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.left = ${MAX_SECONDS} * sampleRate;
+    const seconds = options?.processorOptions?.maxSeconds === ${OPENAI_CLIP_MAX_SECONDS}
+      ? ${OPENAI_CLIP_MAX_SECONDS} : ${MAX_SECONDS};
+    this.left = Math.floor(seconds * sampleRate);
     this.buffer = new Float32Array(Math.floor(sampleRate / 10));
     this.used = 0;
     this.ended = false;
