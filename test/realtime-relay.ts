@@ -1,5 +1,5 @@
 // SDK-only, but uses fake browser/provider sockets and no credentials or network.
-// From roam-plugins/dictate: node --import @earendil-works/pi-roam/v1/testing/register --test test/realtime-relay.ts
+// From the repository root: node --import @earendil-works/pi-roam/v1/testing/register --test test/realtime-relay.ts
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { test } from "node:test";

@@ -10,7 +10,7 @@ import { BROWSER_SKIP, DESKTOP, openPage, owner, person, PHONE, targetPath, test
 import { DictateSettingsKind } from "../settings.ts";
 
 // Requires the Pi Roam SDK and its register hook; kept outside the repo's unit-test glob.
-// From roam-plugins/dictate: node --import @earendil-works/pi-roam/v1/testing/register --test test/roam-integration.ts
+// From the repository root: node --import @earendil-works/pi-roam/v1/testing/register --test test/roam-integration.ts
 const root = fileURLToPath(new URL("../", import.meta.url));
 const openaiKey = "test-openai-key-not-a-credential";
 const metaKey = "test-meta.key+not/a~credential==";

@@ -7,7 +7,7 @@ import { AgentConversation, ROOT_MAIN, SessionWorkspace } from "@earendil-works/
 import { BROWSER_SKIP, DESKTOP, ids, openPage, owner, PHONE, TEST_MODEL_PROVIDER, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
 import { DictateSettingsKind } from "../settings.ts";
 
-// Deliberately outside the unit-test glob. From roam-plugins/dictate, with the Roam SDK installed:
+// Deliberately outside the unit-test glob. From the repository root, with the Roam SDK installed:
 // PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=/path/to/chromium node --import @earendil-works/pi-roam/v1/testing/register --test test/realtime-browser-integration.ts
 const root = fileURLToPath(new URL("../", import.meta.url));
 const base = "/x/jbcode.dictate";
