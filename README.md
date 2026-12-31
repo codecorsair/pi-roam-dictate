@@ -2,7 +2,7 @@
 
 Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft, on your own Roam host by default, and can optionally [clean it up](#transcript-cleanup) with a chat model; you can edit it before sending. It never submits a message for you.
 
-![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.0/media/dictate.png)
+![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.1/media/dictate.png)
 
 ## Install and set up
 
@@ -39,7 +39,7 @@ With **Built-in** realtime mode or **OpenAI Realtime**, interim text appears in 
 
 ### Browser audio processing
 
-Echo cancellation, noise suppression and automatic volume are off by default, because they can garble speech while the same computer plays music. Turn **Browser audio processing** on in Dictate settings if you use speakers or record in a noisy room. It's saved in that browser only and applies to the next recording.
+From 0.4.1, echo cancellation, noise suppression and automatic volume are off by default, because they can garble speech while the same computer plays music. Turn **Browser audio processing** on in Dictate settings if you use speakers or record in a noisy room. It's saved in that browser only and applies to the next recording.
 
 ## Choose a transcription backend
 
@@ -59,7 +59,7 @@ Provider keys are stored in Roam’s vault and used only on the Roam server. Dic
 
 Cleanup rewrites what you said into what you meant to write. It is optional, and off until you save a cleanup API key. It works with every transcription backend.
 
-![Dictate’s Cleanup settings: the Off, Light and Clarity levels, the API key, and the server URL and model](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.0/media/cleanup-settings.png)
+![Dictate’s Cleanup settings: the Off, Light and Clarity levels, the API key, and the server URL and model](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.1/media/cleanup-settings.png)
 
 ### Turn it on
 
@@ -81,7 +81,7 @@ The live preview shows the speech recognizer revising which words it heard; it i
 
 A cleanup model can’t hear the audio and can get things wrong, so check the draft. When cleanup changed your text, a copy button beside the microphone gives you the raw transcript until your next recording.
 
-![The composer with the copy-raw-transcript button beside the microphone](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.0/media/cleanup-composer.png)
+![The composer with the copy-raw-transcript button beside the microphone](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.1/media/cleanup-composer.png)
 
 ### Another server or model
 
@@ -114,6 +114,7 @@ From `pi-dictate` 0.5.0 the default local engine is TinyASR on the CPU: no GPU i
 - **No microphone or recording won’t start:** Check browser permission and use HTTPS or a loopback address. Reload any tabs that were open when Dictate was enabled, especially if the console reports a Content Security Policy error loading `capture.js`. Don’t disable the browser’s security policy.
 - **Host service unavailable:** Check that the socket exists and that Roam and the service are running as the same user, or select a direct provider in Dictate settings.
 - **“Cleanup failed. Inserted the raw transcript.”:** check that the cleanup key has access to the model, and the URL and model under **Server and model**.
+- **Wrong or missing words while music plays:** keep [Browser audio processing](#browser-audio-processing) off, or pause the music.
 - **Roam behind a sign-in proxy** (such as Pangolin): from 0.3.0 Dictate’s requests carry the proxy’s session cookie. Earlier versions failed there with “Couldn’t load Dictate settings”.
 - **The built-in model won’t download:** The Roam host needs to reach `raw.githubusercontent.com`. Retry from **Built-in language models** in Dictate settings.
 - **The provider rejects transcription:** Confirm the saved key’s project has access to the selected model. Switch from Realtime to OpenAI clip mode if your project only has access to `gpt-transcribe`.
