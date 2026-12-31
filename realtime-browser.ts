@@ -5,6 +5,7 @@ const MAX_BUFFERED_BYTES = 128 * 1024;
 const STOP = '{"type":"stop"}';
 const UNAVAILABLE = "Couldn’t connect to realtime dictation. Try again.";
 const FAILED = "Realtime transcription failed. Try again.";
+export const MODEL_DOWNLOADING = "Downloading the speech model to your Roam host. Try again in a moment.";
 
 export class RealtimeBrowserError extends Error {
   readonly status?: number;
@@ -19,6 +20,7 @@ function relayError(code: unknown) {
     case "forbidden": return "Sign in again to dictate.";
     case "busy": return "Dictate is busy. Try again in a moment.";
     case "mode_changed": return "Dictate mode changed. Start a new recording.";
+    case "model_downloading": return MODEL_DOWNLOADING;
     case "openai_key_missing": return "Save an OpenAI API key in Settings → Things → Dictate.";
     case "openai_key_unavailable": return "Roam couldn’t unlock the OpenAI API key. Replace it in Dictate settings.";
     case "timeout": return "Realtime transcription timed out. Try again.";
@@ -147,12 +149,12 @@ export async function startRealtime(
   preview: (transcript: string) => void,
 ): Promise<RealtimeTurn> {
   const response = await fetch(REALTIME_TICKET, {
-    method: "POST", credentials: "omit", redirect: "error", cache: "no-store", signal,
+    method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
     headers: { Authorization: `Bearer ${token}`, [SOURCE_HEADER]: "browser" },
   });
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { code?: unknown } | null;
-    if (error?.code === "mode_changed") throw new RealtimeBrowserError(relayError(error.code));
+    if (error?.code === "mode_changed" || error?.code === "model_downloading") throw new RealtimeBrowserError(relayError(error.code));
     throw new RealtimeBrowserError(UNAVAILABLE, response.status);
   }
   const data = await response.json() as { url?: unknown } | null;

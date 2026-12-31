@@ -1,14 +1,14 @@
 # Dictate for Pi Roam
 
-Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft; you can edit it before sending. It never submits a message for you.
+Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft, on your own Roam host by default; you can edit it before sending. It never submits a message for you.
 
-![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.2.1/media/dictate.png)
+![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.3.0/media/dictate.png)
 
 ## Install and set up
 
 Requires Pi Roam 1.10 or later in the 1.x series and a browser with Web Audio and AudioWorklet support. On the Roam host:
 
-Tested with Pi Roam hosts on Linux, macOS (Apple silicon) and Windows. Pi Roam’s own Windows support is still in progress. The browser backends work on all three; only **Host service** is Linux-only. On Windows, Pi Roam’s key vault currently keeps its own key unencrypted, so saved API keys are protected only by your user profile’s permissions.
+Tested with Pi Roam hosts on Linux, macOS (Apple silicon) and Windows; the **Built-in** backend has only been tested on Linux (x86-64) so far. Pi Roam’s own Windows support is still in progress. **Host service** is Linux-only. On Windows, Pi Roam’s key vault currently keeps its own key unencrypted, so saved API keys are protected only by your user profile’s permissions.
 
 ```sh
 pi-roam plugin install npm:@jbcode/pi-roam-dictate
@@ -27,36 +27,55 @@ For agents: use `pi__control__plugins__install` with `source: "npm:@jbcode/pi-ro
 ## Configure Dictate
 
 1. Sign in as the Roam owner. Open **Settings → Things → Dictate** in Coding.
-2. New setups default to **OpenAI** clip mode. Save a dedicated OpenAI API key, or choose a different [transcription backend](#choose-a-transcription-backend). Upgrades keep your saved backend.
+2. New setups default to the [**Built-in**](#built-in-transcription) backend, which needs no key. Or choose a different [transcription backend](#choose-a-transcription-backend). Upgrades keep your saved backend.
 3. Reload existing tabs and grant microphone access when prompted. Use your normal HTTPS Roam address, or `http://localhost` or `http://127.0.0.1` on the host itself.
 
 ## Record a draft
 
-Click the microphone beside **Send**, speak, and click the stop square before the recording limit. **OpenAI** clip mode allows up to five minutes; **OpenAI Realtime**, **Meta**, and **Host service** allow up to one minute. Check the inserted text and send when ready. If time runs out without a Stop press, no transcript is inserted. Use **×** to discard a pending result. Leaving the composer cancels the operation, and backgrounding the page while recording discards the clip.
+Click the microphone beside **Send**, speak, and click the stop square before the recording limit. **Built-in** and **OpenAI** clip mode allow up to five minutes; **OpenAI Realtime**, **Meta**, and **Host service** allow up to one minute. Check the inserted text and send when ready. If time runs out without a Stop press, no transcript is inserted. Use **×** to discard a pending result. Leaving the composer cancels the operation, and backgrounding the page while recording discards the clip.
 
-With **OpenAI Realtime**, interim text appears in a separate live preview, not in the draft. Stop inserts only the final transcript. Cancel discards the preview but can’t recall audio already sent to the provider.
+With **Built-in** realtime mode or **OpenAI Realtime**, interim text appears in a separate live preview, not in the draft. It can still change. Stop inserts only the final transcript. Cancel discards the preview; with OpenAI Realtime it can’t recall audio already sent to the provider.
 
 ## Choose a transcription backend
 
+Pick the provider in Dictate settings; it saves at once, and the page shows that provider’s options. **OpenAI** and **OpenAI Realtime** below are OpenAI’s *Clip* and *Realtime* modes. Choosing OpenAI starts in Clip mode.
+
 | Backend | What you need | When audio leaves the browser |
 | --- | --- | --- |
-| **OpenAI** (default) | A dedicated OpenAI API key with access to `gpt-transcribe`. Supports an optional two-letter language hint and context for names or technical terms. | After Stop. Roam uploads the clip to OpenAI. |
+| **Built-in** (default) | Nothing: no key, GPU or service. One model download per language pack. | During recording (realtime) or after Stop (clip), to your Roam host only. |
+| **OpenAI** | A dedicated OpenAI API key with access to `gpt-transcribe`. Supports an optional two-letter language hint and context for names or technical terms. | After Stop. Roam uploads the clip to OpenAI. |
 | **OpenAI Realtime** | The same OpenAI key, with access to `gpt-live-transcribe`. | During recording. Roam relays audio to OpenAI and shows interim text when available. |
 | **Meta** | A dedicated Meta Model API key with access to `muse-voice-transcribe-1.0`. | After Stop. Roam forwards the clip to Meta at roughly playback speed. |
 | **Host service** | A browser-enabled `pi-dictate` **service** on the same Linux host as Roam, running as the same user. | After Stop. Roam hands the clip to the service over a local Unix socket; that service determines whether transcription is local or cloud-based. |
 
 Provider keys are stored in Roam’s vault and used only on the Roam server. Dictate does not reuse your chat model credentials or automatically fall back to another backend. Roam does not save clips to disk. Cloud transcription is subject to the chosen provider’s billing and data policies.
 
-### Fully local transcription on Linux
+## Built-in transcription
 
-Follow the [Pi Dictate host-service setup](https://www.npmjs.com/package/@jbcode/pi-dictate#quick-start-fully-local-on-linux) on the machine that runs Roam. Install it with `--backend local`, then select **Host service** in Roam's Dictate settings. You do not need the Pi terminal extension or a provider API key. The browser sends the clip to your Roam host only after Stop; the host transcribes it offline.
+[TinyASR](https://github.com/dkaraush/tinyasr) runs as WebAssembly on the Roam host’s processor, using up to four threads. There is nothing else to install.
 
-The host service runs as the same Linux user as Roam, uses PipeWire and a systemd user session, and needs an NVIDIA GPU with CUDA for the local model. If Roam can't connect, check for `$XDG_RUNTIME_DIR/pi-dictate.sock` (normally `/run/user/<uid>/pi-dictate.sock`). The service handles one transcription at a time.
+- **Mode:** *Realtime* (default) shows text while you speak; *Clip* transcribes after Stop.
+- **Language:** one per recording. Pick it in Dictate settings; it is not detected. The packs cover 94 language and script variants.
+- **Models:** a language pack is 30–40 MB (some hold several languages; English, Russian and Ukrainian share one). The first recording in a language starts its download and asks you to try again shortly. You can also download and remove packs under **Built-in language models**. These options show while **Built-in** is selected. They come from a [fork of TinyASR](https://github.com/codecorsair/tinyasr) on GitHub at a pinned commit, are checked against SHA-256 checksums, and are kept in the Pi’s cache directory across plugin updates. After that, transcription works offline.
+- **Context:** the first 32 names or terms in the context field, separated by commas or new lines, bias recognition.
+- **Resources:** about 150–300 MB of memory while a model is loaded; it is unloaded after ten idle minutes. A slow or single-core host takes noticeably longer.
+
+See [attribution and licenses](tinyasr/ATTRIBUTION.md).
+
+## Host service
+
+**Host service** hands the clip to [`pi-dictate`](https://www.npmjs.com/package/@jbcode/pi-dictate) on the Roam host. It runs as the same Linux user as Roam, needs a systemd user session, and listens on `$XDG_RUNTIME_DIR/pi-dictate.sock` (normally `/run/user/<uid>/pi-dictate.sock`). It handles one transcription at a time. You do not need its terminal extension. Uploads are limited to one minute, and there is no live text in this mode.
+
+Follow the [Pi Dictate host-service setup](https://www.npmjs.com/package/@jbcode/pi-dictate#quick-start-fully-local-on-linux) on the machine that runs Roam, then select **Host** in Roam’s Dictate settings.
+
+From `pi-dictate` 0.5.0 the default local engine is TinyASR on the CPU: no GPU is needed, nor PipeWire when only Roam uses the service. Installing it needs `git` and Rust 1.85 or newer. Each clip is recognized in the host’s default language (English unless you change it with the installer’s `language default` command). An existing installation keeps its engine; NVIDIA Parakeet, which needs a GPU, remains available.
 
 ## Troubleshooting
 
 - **No microphone or recording won’t start:** Check browser permission and use HTTPS or a loopback address. Reload any tabs that were open when Dictate was enabled, especially if the console reports a Content Security Policy error loading `capture.js`. Don’t disable the browser’s security policy.
 - **Host service unavailable:** Check that the socket exists and that Roam and the service are running as the same user, or select a direct provider in Dictate settings.
+- **Roam behind a sign-in proxy** (such as Pangolin): from 0.3.0 Dictate’s requests carry the proxy’s session cookie. Earlier versions failed there with “Couldn’t load Dictate settings”.
+- **The built-in model won’t download:** The Roam host needs to reach `raw.githubusercontent.com`. Retry from **Built-in language models** in Dictate settings.
 - **The provider rejects transcription:** Confirm the saved key’s project has access to the selected model. Switch from Realtime to OpenAI clip mode if your project only has access to `gpt-transcribe`.
 
 To disable: `pi-roam plugin off jbcode.dictate`. Remove any saved keys in Dictate settings first if you want to delete them.

@@ -1,4 +1,4 @@
-import type { Backend, DEFAULT_OPENAI_MODEL } from "./preferences.ts";
+import type { Backend, BuiltinMode, DEFAULT_OPENAI_MODEL } from "./preferences.ts";
 import { MAX_SECONDS, pcmBytes } from "./audio-limits.ts";
 import { dictatePlugin } from "./plugin.ts";
 export const TRANSCRIBE = dictatePlugin.route("transcribe");
@@ -15,6 +15,10 @@ export const SOURCE_HEADER = "x-dictate-source";
 export const SETTINGS = dictatePlugin.route("settings");
 export const KEY = dictatePlugin.route("key");
 export const META_KEY = dictatePlugin.route("meta-key");
+export const PACKS_ROUTE = dictatePlugin.route("packs");
 export const MAX_KEY_LENGTH = 512;
 export { MAX_PROMPT_LENGTH } from "./preferences.ts";
-export type Settings = { backend: Backend; model: typeof DEFAULT_OPENAI_MODEL; language: string; prompt: string };
+export type Settings = {
+  backend: Backend; model: typeof DEFAULT_OPENAI_MODEL; language: string; prompt: string;
+  builtinMode: BuiltinMode; builtinLanguage: string;
+};

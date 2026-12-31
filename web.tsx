@@ -4,8 +4,9 @@ import { thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { recordingSeconds } from "./audio-limits.ts";
+import { isBackend } from "./preferences.ts";
 import { capture, pcm16, type Capture } from "./capture.ts";
-import { RealtimeBrowserError, startRealtime, type RealtimeTurn } from "./realtime-browser.ts";
+import { MODEL_DOWNLOADING, RealtimeBrowserError, startRealtime, type RealtimeTurn } from "./realtime-browser.ts";
 import { resampler } from "./resampler.ts";
 import { MAX_SECONDS, PCM_TYPE, SETTINGS, SOURCE_HEADER, TRANSCRIBE, type Settings } from "./shared.ts";
 import styles from "./web.module.css";
@@ -112,7 +113,7 @@ const phases: Record<Phase, string> = {
   permission: "Waiting for microphone permission…",
   connecting: "Connecting to realtime dictation…",
   recording: "Recording",
-  live: `Recording live · ${MAX_SECONDS}s max`,
+  live: "Recording live",
   working: "Transcribing…",
 };
 const isRecording = (phase: Phase) => phase === "recording" || phase === "live";
@@ -132,16 +133,18 @@ const errors: Record<number, string> = {
 
 class DictateSettingsError extends Error {}
 
-async function readBackend(token: string, signal: AbortSignal): Promise<Settings["backend"]> {
+async function readBackend(token: string, signal: AbortSignal): Promise<{ backend: Settings["backend"]; live: boolean }> {
   try {
     const response = await fetch(SETTINGS, {
-      method: "GET", credentials: "omit", redirect: "error", cache: "no-store", signal,
+      method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
       headers: { Authorization: `Bearer ${token}`, [SOURCE_HEADER]: "browser" },
     });
     if (!response.ok) throw new DictateSettingsError(errors[response.status] ?? "Couldn’t load Dictate settings. Try again.");
-    const result = await response.json() as { backend?: unknown } | null;
+    const result = await response.json() as { backend?: unknown; builtinMode?: unknown } | null;
     const backend = result?.backend;
-    if (backend === "host" || backend === "openai" || backend === "meta" || backend === "openai-realtime") return backend;
+    if (isBackend(backend)) {
+      return { backend, live: backend === "openai-realtime" || (backend === "builtin" && result?.builtinMode === "realtime") };
+    }
   } catch (error) {
     if (error instanceof DictateSettingsError) throw error;
   }
@@ -206,7 +209,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       await job.capture!.drain();
       if (!canSendLive(job)) return;
       clearTimeout(job.timer);
-      job.timer = window.setTimeout(() => stopJob(job, "Realtime transcription timed out. Try again."), 35_000);
+      job.timer = window.setTimeout(() => stopJob(job, "Realtime transcription timed out. Try again."), 130_000);
       insertFinal(job, await turn.finish());
     } catch (error) {
       stopJob(job, error instanceof RealtimeBrowserError ? error.message : "Couldn’t finish dictation. Try again.");
@@ -223,13 +226,17 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);
       if (!token) return stopJob(job, "Sign in again to dictate.");
       const response = await fetch(TRANSCRIBE, {
-        method: "POST", credentials: "omit", redirect: "error", signal: job.abort.signal,
+        method: "POST", credentials: "same-origin", redirect: "error", signal: job.abort.signal,
         headers: { Authorization: `Bearer ${token}`, "Content-Type": PCM_TYPE, [SOURCE_HEADER]: "browser" }, body,
       });
       if (!response.ok) {
         if (response.status === 409) {
           const status = await response.json().catch(() => null) as { code?: unknown } | null;
           if (status?.code === "mode_changed") return stopJob(job, "Dictate mode changed. Start a new recording.");
+        }
+        if (response.status === 503) {
+          const status = await response.json().catch(() => null) as { code?: unknown } | null;
+          if (status?.code === "model_downloading") return stopJob(job, MODEL_DOWNLOADING);
         }
         return stopJob(job, errors[response.status] ?? "Transcription failed. Try again.");
       }
@@ -282,11 +289,11 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       // Prepare the mic in the click for Safari, but don't attach the worklet
       // to it until the authenticated mode (and, for live, relay readiness) is known.
       job.capture = capture(signal, reachedLimit, () => stopJob(job, "Microphone disconnected."));
-      const [backend] = await Promise.all([readBackend(token, signal), job.capture.ready]);
+      const [{ backend, live }] = await Promise.all([readBackend(token, signal), job.capture.ready]);
       if (current.current !== job) return;
       if (document.hidden) return stopJob(job, BACKGROUNDED);
       job.maxSeconds = recordingSeconds(backend);
-      if (backend === "openai-realtime") {
+      if (live) {
         update(job, "connecting");
         const turn = await startRealtime(token, signal, (error) => stopJob(job, error.message), (snapshot) => {
           // Stop switches the UI to working before the capture drains its last PCM.
@@ -296,7 +303,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
         if (!canSendLive(job)) return;
         const convert = resampler(job.capture.rate);
         job.realtime = turn;
-        job.liveDeadline = performance.now() + MAX_SECONDS * 1000;
+        job.liveDeadline = performance.now() + job.maxSeconds * 1000;
         job.capture.start(job.maxSeconds, (samples) => {
           if (!canSendLive(job)) return;
           const frame = pcm16(convert(samples));
@@ -324,8 +331,8 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
 
   const recording = isRecording(phase);
   const label = phase === "idle" ? phases.idle : recording ? "Stop recording and transcribe" : "Cancel dictation";
-  const status = notice || (phase === "idle" ? "" : phase === "recording"
-    ? `Recording · ${limitLabel(current.current?.maxSeconds ?? MAX_SECONDS)} max`
+  const status = notice || (phase === "idle" ? "" : isRecording(phase)
+    ? `${phases[phase]} · ${limitLabel(current.current?.maxSeconds ?? MAX_SECONDS)} max`
     : phases[phase]);
   return (
     <span className={styles.control}>

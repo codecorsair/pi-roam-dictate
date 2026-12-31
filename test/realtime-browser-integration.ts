@@ -125,12 +125,12 @@ test("Chromium previews Realtime text separately and inserts only the final on S
           authorization: `Bearer ${server.token(page.as)}`, origin: page.origin,
           "x-dictate-source": "browser", "content-type": "application/json",
         },
-        body: JSON.stringify({ backend, model: "gpt-transcribe", language: "", prompt: "" }),
+        body: JSON.stringify({ backend, model: "gpt-transcribe", language: "", prompt: "", builtinMode: "realtime", builtinLanguage: "en" }),
       });
       const body = await response.text();
       assert.equal(response.status, 200, body);
       assert.deepEqual(JSON.parse(body), {
-        backend, model: "gpt-transcribe", language: "", prompt: "", hasKey: false, metaHasKey: false,
+        backend, model: "gpt-transcribe", language: "", prompt: "", builtinMode: "realtime", builtinLanguage: "en", hasKey: false, metaHasKey: false,
         removalPending: false, metaRemovalPending: false,
       });
     };

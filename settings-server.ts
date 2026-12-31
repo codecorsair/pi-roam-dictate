@@ -2,19 +2,23 @@ import { bool, type Context, type Ctx, type FacetHost, method, obj, oneOf, type 
 import { callerKey, type HttpRequest, type HttpResponse, OneThing, OwnerAccess, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { removeCredential } from "./credential-removal.ts";
-import { BACKENDS, DEFAULT_OPENAI_MODEL, isBackend, isLanguage } from "./preferences.ts";
+import { DEFAULT_BUILTIN_LANGUAGE, packFor, PACKS } from "./languages.ts";
+import type { ModelStore } from "./model-store.ts";
+import { BACKENDS, BUILTIN_MODES, DEFAULT_OPENAI_MODEL, isBackend, isBuiltinMode, isLanguage } from "./preferences.ts";
 import { dictatePlugin } from "./plugin.ts";
 import { DictateSettingsKind } from "./settings.ts";
-import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
+import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, PACKS_ROUTE, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
 const fields = {
   backend: oneOf(...BACKENDS), model: oneOf(DEFAULT_OPENAI_MODEL),
   language: str({ max: 2 }), prompt: str({ max: MAX_PROMPT_LENGTH }),
   token: str(), removing: bool(), metaToken: str(), metaRemoving: bool(),
+  builtinMode: oneOf(...BUILTIN_MODES), builtinLanguage: str({ max: 32 }),
 };
 const rows = dictatePlugin.table("settings", { version: 1, columns: { thing: ThingId, backend: str<Settings["backend"]>(), language: str(), prompt: str(), token: str(), removing: bool() }, key: ["thing"] });
 // Leave the installed v1 table intact; old stored clip model IDs are deliberately replaced on read.
 const providers = dictatePlugin.table("provider-settings", { version: 1, columns: { thing: ThingId, model: str(), metaToken: str(), metaRemoving: bool() }, key: ["thing"] });
+const builtins = dictatePlugin.table("builtin-settings", { version: 1, columns: { thing: ThingId, mode: str<Settings["builtinMode"]>(), language: str() }, key: ["thing"] });
 const Store = dictatePlugin.local("settings-store", {
   version: 1,
   params: {},
@@ -60,36 +64,43 @@ export function codeResponse(status: number, code: string): HttpResponse {
   return { kind: "json", status, headers: noStore, value: { code } };
 }
 
-function status({ backend, model, language, prompt, token, removing, metaToken, metaRemoving }: Selection): HttpResponse {
+function status({ backend, model, language, prompt, builtinMode, builtinLanguage, token, removing, metaToken, metaRemoving }: Selection): HttpResponse {
   return { kind: "json", headers: noStore, value: {
-    backend, model, language, prompt, hasKey: token !== "" || removing, removalPending: removing,
+    backend, model, language, prompt, builtinMode, builtinLanguage, hasKey: token !== "" || removing, removalPending: removing,
     metaHasKey: metaToken !== "" || metaRemoving, metaRemovalPending: metaRemoving,
   } };
 }
 
 function settingsOf(input: unknown): Settings | undefined {
-  if (!input || typeof input !== "object" || !("backend" in input) || !("language" in input) || !("prompt" in input) || !("model" in input)) return;
-  const { backend, model, language, prompt } = input;
-  if (Object.keys(input).length !== 4 || !isBackend(backend) ||
+  if (!input || typeof input !== "object" || !("backend" in input) || !("language" in input) || !("prompt" in input) || !("model" in input) ||
+      !("builtinMode" in input) || !("builtinLanguage" in input)) return;
+  const { backend, model, language, prompt, builtinMode, builtinLanguage } = input;
+  if (Object.keys(input).length !== 6 || !isBackend(backend) || !isBuiltinMode(builtinMode) ||
+      typeof builtinLanguage !== "string" || !packFor(builtinLanguage) ||
       model !== DEFAULT_OPENAI_MODEL || typeof language !== "string" || !isLanguage(language) ||
       typeof prompt !== "string" || prompt.length > MAX_PROMPT_LENGTH || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(prompt)) return;
-  return { backend, model, language, prompt };
+  return { backend, model, language, prompt, builtinMode, builtinLanguage };
 }
 
 export function serveSettings(
   host: FacetHost<PiRoamPrincipal>, invalidateRealtime: (code: "mode_changed" | "openai_key_unavailable") => void,
+  models: () => ModelStore,
 ) {
   thingServer(host, DictateSettingsKind, { implement: () => ({}) });
   host.serve(Store, (_params, self) => {
     const table = self.table(rows);
     const providerTable = self.table(providers);
+    const builtinTable = self.table(builtins);
     const read = async (thing: ThingId, ctx: Context): Promise<Selection> => self.tx(async (tx) => {
       const row = await tx.get(table, { thing });
       const provider = await tx.get(providerTable, { thing });
+      const builtin = await tx.get(builtinTable, { thing });
       return {
-        backend: row?.backend ?? "openai", language: row?.language ?? "", prompt: row?.prompt ?? "",
+        // Any saved choice or key wrote a row, so only a setup nobody configured starts on the built-in backend.
+        backend: row?.backend ?? "builtin", language: row?.language ?? "", prompt: row?.prompt ?? "",
         token: row?.token ?? "", removing: row?.removing ?? false,
         model: DEFAULT_OPENAI_MODEL, metaToken: provider?.metaToken ?? "", metaRemoving: provider?.metaRemoving ?? false,
+        builtinMode: builtin?.mode ?? "realtime", builtinLanguage: builtin?.language ?? DEFAULT_BUILTIN_LANGUAGE,
       };
     }, ctx);
     const active = self.get(OneThing, { kind: DictateSettingsKind.name });
@@ -101,10 +112,11 @@ export function serveSettings(
     }, () => {});
     return {
       read: ({ thing }, ctx) => read(thing, ctx),
-      write: async ({ thing, model, metaToken, metaRemoving, ...row }, ctx) => {
+      write: async ({ thing, model, metaToken, metaRemoving, builtinMode, builtinLanguage, ...row }, ctx) => {
         await self.tx(async (tx) => {
           await tx.put(table, { thing, ...row });
           await tx.put(providerTable, { thing, model, metaToken, metaRemoving });
+          await tx.put(builtinTable, { thing, mode: builtinMode, language: builtinLanguage });
         }, ctx);
         return null;
       },
@@ -134,7 +146,11 @@ export function serveSettings(
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
         const value = { ...current.selected, ...settings };
         await current.store.write({ thing: current.thing, ...value }, ctx);
-        if (current.selected.backend === "openai-realtime" && value.backend !== "openai-realtime") invalidateRealtime("mode_changed");
+        const before = current.selected;
+        // A change of what a live recording is being recognized with ends it.
+        if ((before.backend === "openai-realtime" && value.backend !== "openai-realtime") ||
+            (before.backend === "builtin" && (value.backend !== "builtin" || value.builtinMode !== "realtime" ||
+              value.builtinLanguage !== before.builtinLanguage))) invalidateRealtime("mode_changed");
         return status(value);
       }
       const meta = request.path === META_KEY;
@@ -181,7 +197,28 @@ export function serveSettings(
       updating = false;
     }
   }
+  // Model packs: owner-only too, and writes same-origin, as they spend the host's disk and network.
+  async function packs(request: HttpRequest, ctx: Ctx): Promise<HttpResponse> {
+    const write = request.method !== "GET";
+    if (!browserSource(request) || (write && request.headers.get("origin") !== request.origin) || !(await isOwner(ctx))) {
+      return codeResponse(403, "forbidden");
+    }
+    const store = models();
+    if (write) {
+      if (request.headers.get("content-type") !== "application/json") return codeResponse(415, "unsupported_media_type");
+      const input = await request.json(256) as { pack?: unknown; action?: unknown } | null;
+      const id = PACKS.find((pack) => pack.id === input?.pack)?.id;
+      if (!id || (input?.action !== "download" && input?.action !== "remove")) return codeResponse(400, "invalid_pack");
+      if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
+      if (input.action === "download") void store.download(id).catch(() => {});
+      else await store.remove(id);
+    }
+    return { kind: "json", headers: noStore, value: { packs: store.status() } };
+  }
+
   return {
+    [`GET ${PACKS_ROUTE}`]: { handler: packs },
+    [`POST ${PACKS_ROUTE}`]: { handler: packs },
     [`GET ${SETTINGS}`]: { handler: handle },
     [`PUT ${SETTINGS}`]: { handler: handle },
     [`PUT ${KEY}`]: { handler: handle },

@@ -28,6 +28,27 @@ export function toLocalRate(pcm: Buffer): Buffer {
   return out;
 }
 
+/**
+ * `toLocalRate` for audio arriving in frames: whole 3-sample groups convert at once and the rest waits for the next
+ * frame, so the joined output equals converting the whole recording.
+ */
+export function localRateStream(): { push(pcm: Buffer): Buffer; end(): Buffer } {
+  let rest = Buffer.alloc(0);
+  return {
+    push(pcm) {
+      const data = rest.length ? Buffer.concat([rest, pcm]) : pcm;
+      const whole = data.length - data.length % 6;
+      rest = Buffer.from(data.subarray(whole));
+      return toLocalRate(data.subarray(0, whole));
+    },
+    end() {
+      const out = toLocalRate(rest);
+      rest = Buffer.alloc(0);
+      return out;
+    },
+  };
+}
+
 /** One authenticated HTTP request owns one Unix connection. Closing it cancels its generation. */
 export function transcribe(path: string, clip: Buffer, signal: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {

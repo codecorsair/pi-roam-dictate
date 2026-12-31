@@ -1,7 +1,13 @@
-import { defineFacet } from "@earendil-works/pi-roam/v1";
-import { Http, type HttpRequest } from "@earendil-works/pi-roam/v1/server";
+import { join } from "node:path";
+import { pluginFile } from "@earendil-works/chord/plugins";
+import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
+import { Http, type HttpRequest, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { DictateFailure, transcribe } from "./bridge.ts";
+import { type BuiltinEngine, builtinEngine, contextTerms, type Recording } from "./engine.ts";
+import { DEFAULT_BUILTIN_LANGUAGE, packFor } from "./languages.ts";
+import { type ModelStore, modelStore } from "./model-store.ts";
+import { dictatePlugin } from "./plugin.ts";
 import { pcmBytes, recordingSeconds } from "./audio-limits.ts";
 import { CAPTURE_PROCESSOR, PCM_TYPE, TRANSCRIBE } from "./shared.ts";
 import { processor } from "./processor.ts";
@@ -19,8 +25,44 @@ export default defineFacet((host, self) => {
     busy = true;
     return () => { busy = false; };
   }
-  const realtime = makeRealtimeServer({ browserSource, acquire });
-  const settings = serveSettings(host, realtime.invalidate);
+  // Roam serves routes from a facet's plain values; the engine and the downloads belong to an object's attempt, which
+  // an apply or a shutdown closes.
+  let engine: BuiltinEngine | undefined;
+  let models: ModelStore | undefined;
+  const need = <T>(value: T | undefined): T => {
+    if (value === undefined) throw new DictateFailure("unavailable");
+    return value;
+  };
+  contribute(host, dictatePlugin.id("builtin"), (own) => {
+    const runtime = own.registry(ServerRuntime);
+    own.open(async () => {
+      const store = modelStore({ directory: () => join(runtime.value.cacheDir, "jbcode.dictate", "models") });
+      const opened = builtinEngine({ script: { thread: pluginFile("tinyasr/thread.js"), wasm: pluginFile("tinyasr/tinyasr-mt-relaxed.wasm") } });
+      engine = opened;
+      models = store;
+      return { store, opened };
+    }, ({ store, opened }) => {
+      store.dispose();
+      opened.dispose();
+      if (engine === opened) engine = undefined;
+      if (models === store) models = undefined;
+    });
+  });
+
+  /** The files and options for one built-in recording; a missing model starts downloading. */
+  function recording(language: string, prompt: string): Recording | "model_downloading" {
+    const pack = packFor(language) ?? packFor(DEFAULT_BUILTIN_LANGUAGE)!;
+    const store = need(models);
+    const paths = store.paths(pack.id);
+    if (!paths) {
+      void store.download(pack.id).catch((error: Error) => console.error(`jbcode.dictate: model download failed: ${error.message}`));
+      return "model_downloading";
+    }
+    return { ...paths, language: packFor(language) ? language : DEFAULT_BUILTIN_LANGUAGE, context: contextTerms(prompt) };
+  }
+
+  const realtime = makeRealtimeServer({ browserSource, acquire, engine: () => need(engine), recording });
+  const settings = serveSettings(host, realtime.invalidate, () => need(models));
   self.contribute(Http, {
     sockets: realtime.sockets,
     maxPayload: realtime.maxPayload,
@@ -54,10 +96,14 @@ export default defineFacet((host, self) => {
             const current = await selection(ctx);
             if (!current) return response(503, "unavailable");
             const signal = ctx.abortSignal ?? new AbortController().signal;
-            const { backend, language, prompt, token, removing, metaToken, metaRemoving } = current.selected;
+            const { backend, language, prompt, token, removing, metaToken, metaRemoving, builtinLanguage } = current.selected;
             if (backend !== before) return response(409, "mode_changed");
             let transcript: string;
-            if (backend !== "host") {
+            if (backend === "builtin") {
+              const options = recording(builtinLanguage, prompt);
+              if (options === "model_downloading") return response(503, options);
+              transcript = await need(engine).transcribe(options, clip, signal);
+            } else if (backend !== "host") {
               const activeToken = backend === "meta" ? metaToken : token;
               const removalPending = backend === "meta" ? metaRemoving : removing;
               if (!activeToken || removalPending) return response(412, `${backend}_key_missing`);

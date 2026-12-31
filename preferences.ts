@@ -1,11 +1,18 @@
 export const DEFAULT_OPENAI_MODEL = "gpt-transcribe";
 export const OPENAI_REALTIME_MODEL = "gpt-live-transcribe";
 export const MAX_REALTIME_PREVIEW_CHARS = 4096;
-export const BACKENDS = ["host", "openai", "openai-realtime", "meta"] as const;
+export const BACKENDS = ["builtin", "host", "openai", "openai-realtime", "meta"] as const;
 export type Backend = (typeof BACKENDS)[number];
 
 export function isBackend(value: unknown): value is Backend {
   return BACKENDS.some((backend) => backend === value);
+}
+
+export const BUILTIN_MODES = ["realtime", "clip"] as const;
+export type BuiltinMode = (typeof BUILTIN_MODES)[number];
+
+export function isBuiltinMode(value: unknown): value is BuiltinMode {
+  return BUILTIN_MODES.some((mode) => mode === value);
 }
 
 export const MAX_PROMPT_LENGTH = 500;

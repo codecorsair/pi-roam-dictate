@@ -1,9 +1,9 @@
 {
   "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
   "name": "jbcode.dictate",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "title": "Dictate",
-  "description": "Dictate into the composer with your browser microphone using OpenAI, Meta, or the host’s pi-dictate service.",
+  "description": "Dictate into the composer with your browser microphone, transcribed on the Roam host by the built-in model, OpenAI, Meta or pi-dictate.",
   "requires": [
     "pi.transcript",
     "pi.sign-in",

@@ -1,11 +1,11 @@
 {
   "name": "@jbcode/pi-roam-dictate",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "type": "module",
   "peerDependencies": {
     "@earendil-works/pi-roam": "^1.10.0"
   },
-  "description": "Pi Roam plugin: dictate into the composer with your browser microphone.",
+  "description": "Dictate into the composer with your browser microphone, transcribed on the Roam host by the built-in model, OpenAI, Meta or pi-dictate.",
   "license": "MIT",
   "keywords": [
     "pi-roam-plugin"
@@ -28,10 +28,19 @@
     "server.ts",
     "settings-server.ts",
     "settings-web.tsx",
+    "slider-web.tsx",
     "settings.ts",
     "shared.ts",
     "web.module.css",
     "web.tsx",
+    "engine.ts",
+    "languages.ts",
+    "model-store.ts",
+    "packs-web.tsx",
+    "tinyasr/thread.js",
+    "tinyasr/tinyasr-mt-relaxed.wasm",
+    "tinyasr/LICENSE",
+    "tinyasr/ATTRIBUTION.md",
     "README.md",
     "LICENSE",
     "media/dictate.png"

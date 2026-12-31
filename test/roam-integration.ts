@@ -14,8 +14,10 @@ import { DictateSettingsKind } from "../settings.ts";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const openaiKey = "test-openai-key-not-a-credential";
 const metaKey = "test-meta.key+not/a~credential==";
-const defaults = { backend: "openai", model: "gpt-transcribe", language: "", prompt: "" };
-const selection = { backend: "meta", model: "gpt-transcribe", language: "fr", prompt: "Example vocabulary" };
+const builtin = { builtinMode: "realtime", builtinLanguage: "en" };
+const unconfigured = { backend: "builtin", model: "gpt-transcribe", language: "", prompt: "", ...builtin };
+const defaults = { ...unconfigured, backend: "openai" };
+const selection = { backend: "meta", model: "gpt-transcribe", language: "fr", prompt: "Example vocabulary", ...builtin };
 
 function settingsBody(value: typeof selection): RequestInit {
   return { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
@@ -55,7 +57,7 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     const stranger = await person(server, { name: "Not the Pi owner" }, ctx);
     let ownerToken = server.token(by);
     const request = async (
-      route: "settings" | "key" | "meta-key" | "transcribe" | "realtime-ticket",
+      route: "settings" | "key" | "meta-key" | "transcribe" | "realtime-ticket" | "packs",
       init: RequestInit = {},
       options: { token?: string | null; origin?: string; browser?: boolean } = {},
     ) => {
@@ -76,7 +78,8 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     };
     const forbidden = { code: "forbidden" };
 
-    await check(await request("settings"), 200, expected(defaults));
+    await check(await request("settings"), 200, expected(unconfigured));
+    await check(await request("settings", settingsBody(defaults)), 200, expected(defaults));
     await check(await request("transcribe", {
       method: "POST", headers: { "content-type": "application/octet-stream" }, body: new Uint8Array(4),
     }), 412, { code: "openai_key_missing" });
@@ -186,6 +189,7 @@ test("Realtime requires opt-in, same-origin ownership, and one-use socket admiss
     };
     await expectStatus(await ticket(server.token(stranger)), 403);
     await expectStatus(await ticket(token, "https://elsewhere.invalid"), 403);
+    await expectStatus(await request("settings", settingsBody(defaults)), 200);
     await expectStatus(await ticket(), 409);
     await expectStatus(await request("settings", settingsBody({ ...defaults, backend: "openai-realtime" })), 200);
     await expectStatus(await request("transcribe", {
@@ -242,18 +246,38 @@ test("Dictate preferences and both credential controls work at desktop and phone
     const keyForm = (provider: string) => `${form} form[aria-label="${provider} API key"]`;
     const password = (provider: string) => `${keyForm(provider)} input[type=password]`;
     const see = (text: string) => browser.wait(`document.querySelector('${form}')?.textContent.includes(${JSON.stringify(text)})`);
-    await see("gpt-transcribe");
+    await see("TinyASR");
     assert.equal(await browser.evaluate("innerWidth"), DESKTOP.width);
-    const picker = async (name: string) => {
-      const id = await browser.evaluate<string | null>(`Array.from(document.querySelectorAll('${form} label'))
-        .find((label) => label.textContent === ${JSON.stringify(name)})?.control?.id ?? null`);
-      assert.ok(id, `${name} has a labeled control`);
-      return `[id=${JSON.stringify(id)}]`;
+    const absent = async (provider: string) =>
+      assert.equal(await browser.evaluate(`document.querySelector('${keyForm(provider)}')`), null, `${provider} key is hidden`);
+    await absent("OpenAI");
+    await absent("Meta");
+    // All language packs, a page at a time, narrowed by search. Nothing here downloads.
+    const rows = (count: number) => browser.wait(`document.querySelectorAll('${form} [data-dictate-pack]').length === ${count}`);
+    const button = (name: string) => browser.evaluate(`Array.from(document.querySelectorAll('${form} button'))
+      .find((each) => each.textContent.trim() === ${JSON.stringify(name)}).click()`);
+    await browser.wait(`document.querySelector('${form}')?.textContent.includes("None downloaded yet.")`);
+    await button("Show all languages");
+    await rows(8);
+    await see("Page 1 of 5");
+    await button("Next");
+    await see("Page 2 of 5");
+    await browser.type(`${form} input[aria-label="Search languages"]`, "french");
+    await rows(1);
+    await see("French, German");
+    await button("Show downloaded only");
+    await rows(0);
+    const segment = (group: string, choice: string) => `${form} [aria-label="${group}"] [data-choice="${choice}"]`;
+    const pressed = (group: string, choice: string) =>
+      browser.wait(`document.querySelector('${segment(group, choice)}')?.getAttribute('aria-pressed') === 'true'`);
+    const choose = async (group: string, choice: string) => {
+      await browser.click(segment(group, choice));
+      await pressed(group, choice);
+      await see("Dictate settings saved."); // picking saves
     };
-    await browser.click(await picker("Transcription backend"));
-    await browser.click('[data-pick-option="openai-realtime"]');
-    await browser.click(`${form} form[aria-label="Transcription settings"] button[type=submit]`);
-    await see("Dictate settings saved.");
+    await choose("Provider", "openai");
+    await choose("Mode", "realtime");
+    await absent("Meta");
     await waitForVault(page.server);
     await browser.type(password("OpenAI"), openaiKey);
     await browser.click(`${keyForm("OpenAI")} button[type=submit]`);
@@ -261,23 +285,28 @@ test("Dictate preferences and both credential controls work at desktop and phone
 
     await browser.size(PHONE);
     await page.open(path);
-    await see("gpt-transcribe");
+    await see("gpt-live-transcribe");
     assert.equal(await browser.evaluate("innerWidth"), PHONE.width);
-    const backend = await picker("Transcription backend");
-    assert.equal(await browser.evaluate(`document.querySelector('${backend}')?.textContent.trim()`), "OpenAI Realtime");
-    for (const provider of ["OpenAI", "Meta"]) {
-      assert.equal(await browser.evaluate(`(() => {
-        const input = document.querySelector('${password(provider)}');
-        const box = input?.getBoundingClientRect();
-        return input?.value === '' && box.width > 0 && box.left >= 0 && box.right <= innerWidth;
-      })()`), true, `${provider} key field is blank and fits the phone viewport`);
-    }
+    await pressed("Provider", "openai");
+    await pressed("Mode", "realtime");
+    const blankAndFits = async (provider: string) => assert.equal(await browser.evaluate(`(() => {
+      const input = document.querySelector('${password(provider)}');
+      const box = input?.getBoundingClientRect();
+      return input?.value === '' && box.width > 0 && box.left >= 0 && box.right <= innerWidth;
+    })()`), true, `${provider} key field is blank and fits the phone viewport`);
+    await blankAndFits("OpenAI");
+    await choose("Provider", "meta");
+    await absent("OpenAI");
+    await blankAndFits("Meta");
     await browser.type(password("Meta"), metaKey);
     await browser.click(`${keyForm("Meta")} button[type=submit]`);
     await see("Meta API key saved.");
     assert.equal(await browser.evaluate(`document.querySelector('${password("Meta")}').value`), "");
+    await choose("Provider", "openai");
+    await see("OpenAI API key saved.");
     await browser.click(`${keyForm("OpenAI")} button[type=button]`);
     await see("OpenAI API key removed.");
+    await choose("Provider", "meta");
     await see("Meta API key saved.");
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(unexpected(page.server.errors), []);

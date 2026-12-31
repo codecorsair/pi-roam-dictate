@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { transcribe, toLocalRate } from "../bridge.ts";
+import { transcribe, toLocalRate, localRateStream } from "../bridge.ts";
 
 type Frame = { type: string; requestId: string; generationId?: string; pcm?: string };
 async function withSocket(run: (path: string) => Promise<void>, accept: (socket: Socket, frame: Frame) => void) {
@@ -94,4 +94,16 @@ test("HTTP cancellation closes the generation socket without returning late text
     }
   });
   assert.equal(closed, true);
+});
+
+test("frames of any size resample to the same bytes as the whole recording", () => {
+  const pcm = Buffer.alloc(2 * 1_001);
+  for (let i = 0; i < 1_001; i++) pcm.writeInt16LE((i * 397) % 30_000 - 15_000, i * 2);
+  for (const size of [2, 4, 6, 8, 4_800, 16 * 1024]) {
+    const stream = localRateStream();
+    const pieces: Buffer[] = [];
+    for (let at = 0; at < pcm.length; at += size) pieces.push(stream.push(pcm.subarray(at, at + size)));
+    pieces.push(stream.end());
+    assert.deepEqual(Buffer.concat(pieces), toLocalRate(pcm), `frames of ${size} bytes`);
+  }
 });

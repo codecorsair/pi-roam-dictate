@@ -8,6 +8,7 @@ import { type HttpRequest, OneThing, OwnerAccess, type WebSocketHandle } from "@
 import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { makeRealtimeServer } from "../realtime-server.ts";
+import type { BuiltinTurn, Recording } from "../engine.ts";
 import { MAX_BYTES, REALTIME_FRAME_BYTES, REALTIME_SOCKET, REALTIME_TICKET } from "../shared.ts";
 
 class Peer extends EventEmitter {
@@ -44,7 +45,9 @@ class Peer extends EventEmitter {
 
 const secret = "fake-provider-key";
 const origin = "https://dictate.example.invalid";
-async function start({ acquire = true, sentOrigin = origin, forged = false } = {}) {
+async function start({ acquire = true, sentOrigin = origin, forged = false, builtin = false, missing = false } = {}) {
+  const engine = { appended: 0, closed: 0, context: "", preview: (_transcript: string) => {} };
+  const turn = Promise.withResolvers<void>();
   const browser = new Peer();
   const provider = new Peer();
   const root = new AbortController();
@@ -55,7 +58,9 @@ async function start({ acquire = true, sentOrigin = origin, forged = false } = {
   const query = new URLSearchParams({ "pi-roam-token": "fixture-ticket-issued-for-this-socket" });
   const state = { signedIn: true, owner: true, acquireCount: 0, releaseCount: 0, watchesClosed: 0 };
   browser.once("ready", ready.resolve);
-  const current = { backend: "openai-realtime", token: "vault-reference", removing: false, language: "", prompt: "" };
+  const current = builtin
+    ? { backend: "builtin", builtinMode: "realtime", builtinLanguage: "en", token: "", removing: false, language: "", prompt: "Roam, Chord" }
+    : { backend: "openai-realtime", token: "vault-reference", removing: false, language: "", prompt: "" };
   const ctx = {
     principal: { kind: "person", name: "Test owner", person: "person-test", signIn },
     abortSignal: root.signal,
@@ -77,8 +82,24 @@ async function start({ acquire = true, sentOrigin = origin, forged = false } = {
       return { read: async () => current }; // Dictate's private settings store.
     },
   } as unknown as Ctx;
+  let downloading = missing;
   const { invalidate, routes, sockets, maxPayload } = makeRealtimeServer({
     browserSource: () => true,
+    recording: (language, prompt): Recording | "model_downloading" =>
+      downloading ? "model_downloading" : { model: "model", vad: "vad", language, context: prompt },
+    engine: () => ({
+      live: async (recording, _signal, preview): Promise<BuiltinTurn> => {
+        engine.context = recording.context;
+        engine.preview = preview;
+        turn.resolve();
+        return {
+          failed: new Promise<never>(() => {}),
+          append: (pcm) => { engine.appended += pcm.length; },
+          finish: async () => "Recognized here.",
+          close: () => { engine.closed++; },
+        };
+      },
+    }),
     acquire: () => {
       state.acquireCount++;
       return acquire ? () => { state.releaseCount++; } : undefined;
@@ -95,9 +116,10 @@ async function start({ acquire = true, sentOrigin = origin, forged = false } = {
   if (!forged) {
     const ticket = await routes[`POST ${REALTIME_TICKET}`]!.handler({ origin, headers: new Headers({ origin }) } as HttpRequest, ctx);
     assert.equal(ticket.kind, "json");
-    assert.equal(ticket.status ?? 200, 200);
+    assert.equal(ticket.status ?? 200, missing ? 503 : 200);
   }
-  return { browser, provider, root, state, waitReady, providerFinal, invalidate, attach: () => sockets[REALTIME_SOCKET]!(browser as unknown as WebSocketHandle, {
+  downloading = false;
+  return { browser, provider, engine, current, turn: turn.promise, ready: ready.promise, root, state, waitReady, providerFinal, invalidate, attach: () => sockets[REALTIME_SOCKET]!(browser as unknown as WebSocketHandle, {
     origin, query, headers: new Headers({ origin: sentOrigin }),
   } as HttpRequest, ctx) };
 
@@ -302,4 +324,45 @@ test("mode or credential invalidation stops forwarding immediately, before anoth
     assert.deepEqual(f.provider.sent.map(({ type }) => type), ["session.update"]);
     assertClean(f);
   }
+});
+
+test("the built-in backend hears the relay's audio itself: newest preview text, one final, then closed", { timeout: 2_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = await start({ builtin: true });
+  const done = f.attach();
+  await f.turn;
+  await f.ready;
+  assert.equal(f.engine.context, "Roam, Chord");
+  f.browser.pcm(4);
+  f.engine.preview(`${"a".repeat(5_000)} latest`);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const preview = f.browser.sent.at(-1) as { type: string; transcript: string };
+  assert.equal(preview.type, "preview");
+  assert.equal(preview.transcript.length, 4096);
+  assert.ok(preview.transcript.endsWith(" latest"));
+  f.browser.peer({ type: "stop" });
+  await done;
+  assert.deepEqual(f.browser.sent.at(-1), { type: "final", transcript: "Recognized here." });
+  assert.equal(f.engine.appended, 4);
+  assert.equal(f.engine.closed, 1);
+  assert.equal(f.state.releaseCount, 1);
+  assert.equal(f.provider.sent.length, 0, "no provider is involved");
+});
+
+test("changing the built-in language ends a live recording without a transcript", { timeout: 2_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = await start({ builtin: true });
+  const done = f.attach();
+  await f.ready;
+  f.browser.pcm(4);
+  f.current.builtinLanguage = "ru";
+  t.mock.timers.tick(1_000);
+  await done;
+  assert.deepEqual(f.browser.sent.at(-1), { type: "error", code: "mode_changed" });
+  assert.equal(f.engine.closed, 1);
+  assert.equal(f.state.releaseCount, 1);
+});
+
+test("a missing built-in model refuses the ticket", async () => {
+  await start({ builtin: true, missing: true });
 });
