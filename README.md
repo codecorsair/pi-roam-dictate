@@ -1,8 +1,8 @@
 # Dictate for Pi Roam
 
-Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft, on your own Roam host by default; you can edit it before sending. It never submits a message for you.
+Speak into the Roam composer instead of typing. Dictate transcribes your recording into the current draft, on your own Roam host by default, and can optionally [clean it up](#transcript-cleanup) with a chat model; you can edit it before sending. It never submits a message for you.
 
-![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.3.0/media/dictate.png)
+![Roam’s composer with the Realtime stop control and a live transcript preview kept separate from the draft](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.0/media/dictate.png)
 
 ## Install and set up
 
@@ -28,11 +28,12 @@ For agents: use `pi__control__plugins__install` with `source: "npm:@jbcode/pi-ro
 
 1. Sign in as the Roam owner. Open **Settings → Things → Dictate** in Coding.
 2. New setups default to the [**Built-in**](#built-in-transcription) backend, which needs no key. Or choose a different [transcription backend](#choose-a-transcription-backend). Upgrades keep your saved backend.
-3. Reload existing tabs and grant microphone access when prompted. Use your normal HTTPS Roam address, or `http://localhost` or `http://127.0.0.1` on the host itself.
+3. Optionally, set up [transcript cleanup](#transcript-cleanup).
+4. Reload existing tabs and grant microphone access when prompted. Use your normal HTTPS Roam address, or `http://localhost` or `http://127.0.0.1` on the host itself.
 
 ## Record a draft
 
-Click the microphone beside **Send**, speak, and click the stop square before the recording limit. **Built-in** and **OpenAI** clip mode allow up to five minutes; **OpenAI Realtime**, **Meta**, and **Host service** allow up to one minute. Check the inserted text and send when ready. If time runs out without a Stop press, no transcript is inserted. Use **×** to discard a pending result. Leaving the composer cancels the operation, and backgrounding the page while recording discards the clip.
+Click the microphone beside **Send**, speak, and click the stop square before the recording limit. With [cleanup](#transcript-cleanup) on, the status reads **Cleaning up…** for a moment before the text appears. **Built-in** and **OpenAI** clip mode allow up to five minutes; **OpenAI Realtime**, **Meta**, and **Host service** allow up to one minute. Check the inserted text and send when ready. If time runs out without a Stop press, no transcript is inserted. Use **×** to discard a pending result. Leaving the composer cancels the operation, and backgrounding the page while recording discards the clip.
 
 With **Built-in** realtime mode or **OpenAI Realtime**, interim text appears in a separate live preview, not in the draft. It can still change. Stop inserts only the final transcript. Cancel discards the preview; with OpenAI Realtime it can’t recall audio already sent to the provider.
 
@@ -52,17 +53,37 @@ Provider keys are stored in Roam’s vault and used only on the Roam server. Dic
 
 ## Transcript cleanup
 
-Optional, and off until you save a cleanup API key. After Stop, Dictate sends the finished transcript to a chat model, which removes filler words, applies your spoken corrections ("Friday, no wait, Thursday") and fixes misheard terms. It works with every transcription backend; the live preview stays raw.
+Cleanup rewrites what you said into what you meant to write. It is optional, and off until you save a cleanup API key. It works with every transcription backend.
 
-Under **Cleanup** in Dictate settings, save a key, then choose a level:
+![Dictate’s Cleanup settings: the Off, Light and Clarity levels, the API key, and the server URL and model](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.0/media/cleanup-settings.png)
 
-- **Clarity** (default): also rewrites rambling speech for clarity.
-- **Light**: keeps your wording and sentence structure.
-- **Off**: inserts the raw transcript, and keeps the key.
+### Turn it on
 
-**Server and model** defaults to OpenAI (`https://api.openai.com/v1`) and `gpt-6-luna`. Any OpenAI-compatible Chat Completions API works, including a local one (a server that needs no key still needs some value saved). Changing the URL removes the saved key, so it is never sent to another server.
+1. Open **Settings → Things → Dictate** and find **Cleanup**.
+2. Paste an API key and click **Save key**. The default server is OpenAI and the default model `gpt-6-luna`, so an OpenAI key with access to it is enough.
+3. Add the names and technical terms you use to **Context**, separated by commas or new lines, and save.
 
-The transcript and the **Context** field (your names and terms) are sent to that server. The cleanup key is separate from the transcription keys. A cleanup model can't hear the audio and can get things wrong: check the draft, or use the copy button beside the microphone to get the raw transcript. If cleanup fails or takes too long, the raw transcript is inserted.
+### Levels
+
+| Level | What you get |
+| --- | --- |
+| **Clarity** (default) | Light’s fixes, plus rambling speech rewritten for clarity, with paragraphs or a list where that helps. |
+| **Light** | Filler words and false starts removed, spoken corrections applied ("Friday, no wait, Thursday"), punctuation and misheard terms fixed. Your wording stays. |
+| **Off** | The raw transcript. The key stays saved. |
+
+### What happens after Stop
+
+The live preview shows the speech recognizer revising which words it heard; it is never cleaned up. After Stop, the finished transcript makes one request to the cleanup server, usually adding a moment before the text appears. If the request fails or takes more than 15 seconds, the raw transcript is inserted.
+
+A cleanup model can’t hear the audio and can get things wrong, so check the draft. When cleanup changed your text, a copy button beside the microphone gives you the raw transcript until your next recording.
+
+![The composer with the copy-raw-transcript button beside the microphone](https://cdn.jsdelivr.net/npm/@jbcode/pi-roam-dictate@0.4.0/media/cleanup-composer.png)
+
+### Another server or model
+
+Open **Server and model** to use any OpenAI-compatible Chat Completions API, including one on your own machine (a server that needs no key still needs some value saved). Changing the URL removes the saved key, so it is never sent to another server: save the URL first, then the key.
+
+The transcript and the **Context** field are sent to that server. The cleanup key is separate from the transcription keys.
 
 ## Built-in transcription
 
@@ -71,7 +92,7 @@ The transcript and the **Context** field (your names and terms) are sent to that
 - **Mode:** *Realtime* (default) shows text while you speak; *Clip* transcribes after Stop.
 - **Language:** one per recording. Pick it in Dictate settings; it is not detected. The packs cover 94 language and script variants.
 - **Models:** a language pack is 30–40 MB (some hold several languages; English, Russian and Ukrainian share one). The first recording in a language starts its download and asks you to try again shortly. You can also download and remove packs under **Built-in language models**. These options show while **Built-in** is selected. They come from a [fork of TinyASR](https://github.com/codecorsair/tinyasr) on GitHub at a pinned commit, are checked against SHA-256 checksums, and are kept in the Pi’s cache directory across plugin updates. After that, transcription works offline.
-- **Context:** the first 32 names or terms in the context field, separated by commas or new lines, bias recognition.
+- **Context:** the first 32 names or terms in the context field, separated by commas or new lines, bias recognition. [Cleanup](#transcript-cleanup) reads the whole field.
 - **Resources:** about 150–300 MB of memory while a model is loaded; it is unloaded after ten idle minutes. A slow or single-core host takes noticeably longer.
 
 See [attribution and licenses](tinyasr/ATTRIBUTION.md).
@@ -88,6 +109,7 @@ From `pi-dictate` 0.5.0 the default local engine is TinyASR on the CPU: no GPU i
 
 - **No microphone or recording won’t start:** Check browser permission and use HTTPS or a loopback address. Reload any tabs that were open when Dictate was enabled, especially if the console reports a Content Security Policy error loading `capture.js`. Don’t disable the browser’s security policy.
 - **Host service unavailable:** Check that the socket exists and that Roam and the service are running as the same user, or select a direct provider in Dictate settings.
+- **“Cleanup failed. Inserted the raw transcript.”:** check that the cleanup key has access to the model, and the URL and model under **Server and model**.
 - **Roam behind a sign-in proxy** (such as Pangolin): from 0.3.0 Dictate’s requests carry the proxy’s session cookie. Earlier versions failed there with “Couldn’t load Dictate settings”.
 - **The built-in model won’t download:** The Roam host needs to reach `raw.githubusercontent.com`. Retry from **Built-in language models** in Dictate settings.
 - **The provider rejects transcription:** Confirm the saved key’s project has access to the selected model. Switch from Realtime to OpenAI clip mode if your project only has access to `gpt-transcribe`.

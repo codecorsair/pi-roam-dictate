@@ -1,11 +1,11 @@
 {
   "name": "@jbcode/pi-roam-dictate",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "peerDependencies": {
     "@earendil-works/pi-roam": "^1.10.0"
   },
-  "description": "Dictate into the composer with your browser microphone, transcribed on the Roam host by the built-in model, OpenAI, Meta or pi-dictate.",
+  "description": "Dictate into the composer with your browser microphone, transcribed on the Roam host by the built-in model, OpenAI, Meta or pi-dictate, with optional cleanup by a chat model.",
   "license": "MIT",
   "keywords": [
     "pi-roam-plugin"
@@ -44,7 +44,9 @@
     "tinyasr/ATTRIBUTION.md",
     "README.md",
     "LICENSE",
-    "media/dictate.png"
+    "media/dictate.png",
+    "media/cleanup-settings.png",
+    "media/cleanup-composer.png"
   ],
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",

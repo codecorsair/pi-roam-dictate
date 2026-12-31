@@ -8,6 +8,7 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { FileVaultKind } from "@earendil-works/pi-roam/v1/secrets";
 import { BROWSER_SKIP, DESKTOP, openPage, owner, person, PHONE, targetPath, testServer, type TestServer } from "@earendil-works/pi-roam/v1/testing";
 import { DictateSettingsKind } from "../settings.ts";
+import { readmeScheme, readmeShot } from "./readme-shot.ts";
 
 // Requires the Pi Roam SDK and its register hook; kept outside the repo's unit-test glob.
 // From the repository root: node --import @earendil-works/pi-roam/v1/testing/register --test test/roam-integration.ts
@@ -264,6 +265,7 @@ test("Dictate preferences and both credential controls work at desktop and phone
       return targetPath([workspace], { kind: "thing", thing, workspace }, { kind: "settings" });
     }, ctx);
     const { browser } = page;
+    await readmeScheme(browser);
     await page.open(path);
     const form = "[data-dictate-settings]";
     const keyForm = (provider: string) => `${form} form[aria-label="${provider} API key"]`;
@@ -345,14 +347,14 @@ test("Dictate preferences and both credential controls work at desktop and phone
       const boxes = [...document.querySelectorAll('${cleanup} input')].map((input) => input.getBoundingClientRect());
       return boxes.length === 3 && boxes.every((box) => box.width > 0 && box.left >= 0 && box.right <= innerWidth);
     })()`), true);
-    const shot = async (name: string) => {
-      if (!process.env.DICTATE_SHOT) return;
-      await browser.evaluate(`document.querySelector('${cleanup}').scrollIntoView()`);
-      await browser.screenshot(`${process.env.DICTATE_SHOT}-${name}.png`);
-    };
-    await shot("settings-phone");
     await browser.size(DESKTOP);
-    await shot("settings-desktop");
+    await choose("Cleanup", "clarity");
+    await readmeShot(browser, "cleanup-settings", `(() => {
+      const section = document.querySelector('${cleanup}');
+      section.scrollIntoView({ block: "center" });
+      const box = section.getBoundingClientRect();
+      return { x: box.left - 16, y: box.top - 16, width: box.width + 32, height: box.height + 32 };
+    })()`);
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(unexpected(page.server.errors), []);
   } finally {

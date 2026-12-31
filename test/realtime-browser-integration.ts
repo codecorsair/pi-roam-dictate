@@ -6,6 +6,7 @@ import { makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/serv
 import { AgentConversation, ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { BROWSER_SKIP, DESKTOP, ids, openPage, owner, PHONE, TEST_MODEL_PROVIDER, testModelProvider } from "@earendil-works/pi-roam/v1/testing";
 import { DictateSettingsKind } from "../settings.ts";
+import { readmeScheme, readmeShot } from "./readme-shot.ts";
 
 // Deliberately outside the unit-test glob. From the repository root, with the Roam SDK installed:
 // PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=/path/to/chromium node --import @earendil-works/pi-roam/v1/testing/register --test test/realtime-browser-integration.ts
@@ -14,7 +15,7 @@ const base = "/x/jbcode.dictate";
 const editor = "[contenteditable=true]";
 const draft = process.env.DICTATE_SHOT ? "Draft the release notes." : "Keep this draft.";
 const preview = "[data-dictate-preview]";
-const finalText = "Offline final transcript.";
+const finalText = "Include the upgrade steps.";
 const mic = (phase: string) => `[data-dictate-phase=${phase}]`;
 
 // Runs only in Chromium. The oscillator feeds a private MediaStream, never the speaker. No physical
@@ -144,6 +145,7 @@ test("Chromium previews Realtime text separately and inserts only the final on S
     await browser.call("Network.setBlockedURLs", { urls: [
       `*${base}/transcribe*`, `*${base}/realtime*`, "*://api.openai.com/*", "*://api.meta.ai/*",
     ] });
+    await readmeScheme(browser);
     await page.open(`/w/${pi}/${session}?app=pi.coding.app`);
     await browser.type(editor, draft);
     assert.equal(await browser.text(editor), draft);
@@ -187,7 +189,14 @@ test("Chromium previews Realtime text separately and inserts only the final on S
       const interim = "Mention the new keyboard shortcuts.";
       await receive(0, { type: "preview", transcript: interim });
       await previewContains(interim);
-      if (process.env.DICTATE_SHOT) await browser.screenshot(process.env.DICTATE_SHOT);
+      /** The composer and what hangs under it, down to `bottom`'s lower edge. */
+      const composerArea = (bottom: string) => `(() => {
+        const field = document.querySelector(${JSON.stringify(editor)}).getBoundingClientRect();
+        const end = document.querySelector(${JSON.stringify(bottom)}).getBoundingClientRect();
+        const x = Math.max(0, field.left - 28);
+        return { x, y: field.top - 28, width: Math.min(innerWidth - x, field.width + 56), height: end.bottom - field.top + 40 };
+      })()`;
+      await readmeShot(browser, "dictate", composerArea(preview));
       await checkDraft(draft, []);
       await browser.evaluate(`(() => {
         const field = document.querySelector(${JSON.stringify(editor)});
@@ -195,8 +204,8 @@ test("Chromium previews Realtime text separately and inserts only the final on S
         getSelection().selectAllChildren(field);
         getSelection().collapseToEnd();
       })()`);
-      await browser.call("Input.insertText", { text: " Added while recording." });
-      const edited = `${draft} Added while recording.`;
+      await browser.call("Input.insertText", { text: " Keep it short." });
+      const edited = `${draft} Keep it short.`;
       await checkDraft(edited, [edited]);
       await receive(0, { type: "preview", transcript: "Revised preview <b>as text</b>." });
       await previewContains("Revised preview <b>as text</b>.");
@@ -317,7 +326,7 @@ test("Chromium previews Realtime text separately and inserts only the final on S
         const box = document.querySelector('${copy}').getBoundingClientRect();
         return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
       })()`), true);
-      if (process.env.DICTATE_SHOT) await browser.screenshot(`${process.env.DICTATE_SHOT}-raw.png`);
+      await readmeShot(browser, "cleanup-composer", composerArea(copy));
       await browser.evaluate(`navigator.clipboard.writeText = (text) => { window.dictateCopied = text; return Promise.resolve(); }`);
       await browser.click(copy);
       await browser.wait(`window.dictateCopied === ${JSON.stringify(spoken)}`);
