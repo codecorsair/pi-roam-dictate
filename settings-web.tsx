@@ -7,7 +7,7 @@ import { Slider } from "./slider-web.tsx";
 import { LANGUAGE_NAMES, packFor } from "./languages.ts";
 import {
   DEFAULT_OPENAI_MODEL, isBackend, isBuiltinMode, isCleanupLevel, isCleanupModel, isCleanupUrl, isLanguage,
-  MAX_CLEANUP_MODEL_LENGTH, MAX_CLEANUP_URL_LENGTH, OPENAI_REALTIME_MODEL, PROCESSING_KEY
+  MAX_CLEANUP_MODEL_LENGTH, MAX_CLEANUP_URL_LENGTH, OPENAI_REALTIME_MODEL, PROCESSING_KEY,
 } from "./preferences.ts";
 import type { DictateSettingsKind } from "./settings.ts";
 import { CLEANUP_KEY, KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
