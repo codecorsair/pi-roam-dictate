@@ -5,12 +5,18 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PackList } from "./packs-web.tsx";
 import { Slider } from "./slider-web.tsx";
 import { LANGUAGE_NAMES, packFor } from "./languages.ts";
-import { DEFAULT_OPENAI_MODEL, isBackend, isBuiltinMode, isLanguage, OPENAI_REALTIME_MODEL } from "./preferences.ts";
+import {
+  DEFAULT_OPENAI_MODEL, isBackend, isBuiltinMode, isCleanupLevel, isCleanupModel, isCleanupUrl, isLanguage,
+  MAX_CLEANUP_MODEL_LENGTH, MAX_CLEANUP_URL_LENGTH, OPENAI_REALTIME_MODEL,
+} from "./preferences.ts";
 import type { DictateSettingsKind } from "./settings.ts";
-import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
+import { CLEANUP_KEY, KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
-type SettingsStatus = Settings & { hasKey: boolean; removalPending: boolean; metaHasKey: boolean; metaRemovalPending: boolean };
-type Credential = "openai" | "meta";
+type SettingsStatus = Settings & {
+  hasKey: boolean; removalPending: boolean; metaHasKey: boolean; metaRemovalPending: boolean;
+  cleanupHasKey: boolean; cleanupRemovalPending: boolean;
+};
+type Credential = "openai" | "meta" | "cleanup";
 type Change = { kind: "preferences" } | { kind: "saveKey" | "removeKey"; credential: Credential };
 /** What the chosen backend does with a recording, shown under the picker. */
 const descriptions: Record<Settings["backend"], string> = {
@@ -23,6 +29,7 @@ const descriptions: Record<Settings["backend"], string> = {
 const credentials = {
   openai: { label: "OpenAI", route: KEY },
   meta: { label: "Meta", route: META_KEY },
+  cleanup: { label: "Cleanup", route: CLEANUP_KEY },
 } as const;
 const modes = [
   { value: "realtime", label: "Realtime" },
@@ -30,6 +37,11 @@ const modes = [
 ] as const;
 const builtinLanguages = Object.entries(LANGUAGE_NAMES).map(([value, label]) => ({ value, label }))
   .sort((a, b) => a.label.localeCompare(b.label));
+const cleanupLevels = [
+  { value: "off", label: "Off" },
+  { value: "light", label: "Light" },
+  { value: "clarity", label: "Clarity" },
+] as const;
 // OpenAI's two backends are one provider here, told apart by its mode.
 const providers = [
   { value: "builtin", label: "Built-in" },
@@ -62,12 +74,20 @@ async function request(route: string, signal: AbortSignal, init: RequestInit = {
       typeof data.language !== "string" || typeof data.prompt !== "string" ||
       !isBuiltinMode(data.builtinMode) || typeof data.builtinLanguage !== "string" || !packFor(data.builtinLanguage) ||
       typeof data.hasKey !== "boolean" || typeof data.removalPending !== "boolean" ||
-      typeof data.metaHasKey !== "boolean" || typeof data.metaRemovalPending !== "boolean") {
+      typeof data.metaHasKey !== "boolean" || typeof data.metaRemovalPending !== "boolean" ||
+      !isCleanupLevel(data.cleanupLevel) || !isCleanupUrl(data.cleanupUrl) || !isCleanupModel(data.cleanupModel) ||
+      typeof data.cleanupHasKey !== "boolean" || typeof data.cleanupRemovalPending !== "boolean") {
     throw new Error("Unexpected Dictate status.");
   }
   // Keep only the documented status fields. Raw request and response errors may contain secret data.
-  const { backend, model, language, prompt, builtinMode, builtinLanguage, hasKey, removalPending, metaHasKey, metaRemovalPending } = data;
-  return { backend, model, language, prompt, builtinMode, builtinLanguage, hasKey, removalPending, metaHasKey, metaRemovalPending };
+  const {
+    backend, model, language, prompt, builtinMode, builtinLanguage, hasKey, removalPending, metaHasKey, metaRemovalPending,
+    cleanupLevel, cleanupUrl, cleanupModel, cleanupHasKey, cleanupRemovalPending,
+  } = data;
+  return {
+    backend, model, language, prompt, builtinMode, builtinLanguage, hasKey, removalPending, metaHasKey, metaRemovalPending,
+    cleanupLevel, cleanupUrl, cleanupModel, cleanupHasKey, cleanupRemovalPending,
+  };
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -86,6 +106,7 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
   const currentWrite = useRef<AbortController | null>(null);
   const openAIKeyInput = useRef<HTMLInputElement>(null);
   const metaKeyInput = useRef<HTMLInputElement>(null);
+  const cleanupKeyInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const read = new AbortController();
@@ -149,8 +170,11 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
     ) : <Text role="status">Loading Dictate settings…</Text>;
   }
 
-  const { backend, model, builtinMode, builtinLanguage } = { ...saved, ...picked };
-  const { language, prompt } = { ...saved, ...draft };
+  const { backend, model, builtinMode, builtinLanguage, cleanupLevel } = { ...saved, ...picked };
+  const { language, prompt, cleanupUrl, cleanupModel } = { ...saved, ...draft };
+  const serverDirty = cleanupUrl !== saved.cleanupUrl || cleanupModel !== saved.cleanupModel;
+  const invalidUrl = !isCleanupUrl(cleanupUrl);
+  const invalidModel = !isCleanupModel(cleanupModel);
   const dirty = language !== saved.language || prompt !== saved.prompt;
   const invalidLanguage = !isLanguage(language);
   const invalid = invalidLanguage || prompt.length > MAX_PROMPT_LENGTH;
@@ -171,9 +195,17 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
     void write({ kind: "preferences" }, SETTINGS, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ backend, model, builtinMode, builtinLanguage,
-        language: saved!.language, prompt: saved!.prompt, ...changes }),
+      body: JSON.stringify({ backend, model, builtinMode, builtinLanguage, cleanupLevel,
+        language: saved!.language, prompt: saved!.prompt, cleanupUrl: saved!.cleanupUrl, cleanupModel: saved!.cleanupModel,
+        ...changes }),
     });
+  }
+  function discard(...fields: (keyof Settings)[]) {
+    setDraft((previous) => Object.fromEntries(Object.entries(previous).filter(([name]) => !fields.includes(name as keyof Settings))));
+  }
+  function saveServer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (serverDirty && !invalidUrl && !invalidModel) save({ cleanupUrl, cleanupModel });
   }
   function saveText(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -182,7 +214,7 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
 
   function credentialForm(credential: Credential, hasKey: boolean, removalPending: boolean) {
     const { label, route } = credentials[credential];
-    const keyInput = credential === "openai" ? openAIKeyInput : metaKeyInput;
+    const keyInput = { openai: openAIKeyInput, meta: metaKeyInput, cleanup: cleanupKeyInput }[credential];
     const savePending = pending?.kind === "saveKey" && pending.credential === credential;
     const removePending = pending?.kind === "removeKey" && pending.credential === credential;
 
@@ -192,12 +224,15 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
       if (disabled || !input || currentWrite.current) return;
       const key = input.value;
       input.value = "";
-      // Meta uses RFC 6750 b64token; OpenAI retains its existing alphabet.
-      const allowed = credential === "meta" ? /^[A-Za-z0-9._~+/-]+=*$/ : /^[A-Za-z0-9_-]+$/;
+      // Meta uses RFC 6750 b64token; OpenAI retains its existing alphabet; cleanup servers set their own.
+      const allowed = { openai: /^[A-Za-z0-9_-]+$/, meta: /^[A-Za-z0-9._~+/-]+=*$/, cleanup: /^[\x21-\x7e]+$/ }[credential];
       if (key.length > MAX_KEY_LENGTH || !allowed.test(key)) {
         setNotice("");
-        const detail = credential === "meta" ? "Use letters, numbers, or -._~+/ with optional trailing =."
-          : "Use letters, numbers, hyphens, and underscores only.";
+        const detail = {
+          openai: "Use letters, numbers, hyphens, and underscores only.",
+          meta: "Use letters, numbers, or -._~+/ with optional trailing =.",
+          cleanup: "It can’t contain spaces.",
+        }[credential];
         setError(`Enter ${credential === "openai" ? "an" : "a"} ${label} API key of at most ${MAX_KEY_LENGTH} characters. ${detail}`);
         input.focus();
         return;
@@ -219,7 +254,8 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
       <Stack align="stretch" gap="small">
         <RowNote>
           {removalPending ? `Key removal is pending. Retry removal or save a replacement to use ${label} again.` :
-            hasKey ? `${label} API key saved.` : `Dictation needs ${credential === "openai" ? "an" : "a"} ${label} API key.`}
+            hasKey ? `${label} API key saved.` :
+            credential === "cleanup" ? "Save an API key to clean up transcripts." : `Dictation needs ${credential === "openai" ? "an" : "a"} ${label} API key.`}
         </RowNote>
         {readOnly ? null : (
           <form aria-label={`${label} API key`} autoComplete="off" onSubmit={saveKey}>
@@ -274,7 +310,7 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
         <RowNote>{descriptions[backend]}</RowNote>
       </Stack>
 
-      {backend === "builtin" || openAI ? (
+      {backend === "builtin" || openAI || saved.cleanupHasKey ? (
         <form aria-label="Transcription settings" onSubmit={saveText}>
           <Stack align="stretch" gap="small">
             {openAI ? (
@@ -291,14 +327,17 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
               <TextArea rows={3} value={prompt} onValueChange={(value) => update({ prompt: value })}
                 readOnly={disabled} maxLength={MAX_PROMPT_LENGTH} />
               <Field.Description>
-                {openAI ? "Describe the recording or list names and terms" : "Names and terms, separated by commas or new lines (the first 32 are used)"}, up to {MAX_PROMPT_LENGTH} characters.
+                {openAI ? "Describe the recording or list names and terms" :
+                  backend === "builtin" ? "Names and terms, separated by commas or new lines (the first 32 are used)" :
+                  "Names and terms"}, up to {MAX_PROMPT_LENGTH} characters.
+                {saved.cleanupHasKey ? " Cleanup uses it too." : null}
               </Field.Description>
             </Field.Root>
             {readOnly || !dirty ? null : (
               <Stack direction="row" gap="small">
                 <Button type="submit" pending={pending?.kind === "preferences"}
                   disabled={invalid || (pending !== undefined && pending.kind !== "preferences")}>Save</Button>
-                <Button type="button" hierarchy="tertiary" disabled={disabled} onClick={() => setDraft({})}>Discard</Button>
+                <Button type="button" hierarchy="tertiary" disabled={disabled} onClick={() => discard("language", "prompt")}>Discard</Button>
               </Stack>
             )}
           </Stack>
@@ -307,6 +346,43 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
 
       {openAI ? credentialForm("openai", saved.hasKey, saved.removalPending) : null}
       {backend === "meta" ? credentialForm("meta", saved.metaHasKey, saved.metaRemovalPending) : null}
+      <Separator />
+      <Stack align="stretch" gap="small" data-dictate-cleanup="">
+        {saved.cleanupHasKey ? (
+          <Slider label="Cleanup" options={cleanupLevels} value={cleanupLevel} readOnly={readOnly}
+            onPick={(value) => pick({ cleanupLevel: value })} />
+        ) : <Text>Cleanup</Text>}
+        <RowNote>Removes fillers, applies your corrections and fixes misheard terms. The transcript and context are sent to the server below.</RowNote>
+        {credentialForm("cleanup", saved.cleanupHasKey, saved.cleanupRemovalPending)}
+        <details>
+          <summary>Server and model</summary>
+          <form aria-label="Cleanup server" onSubmit={saveServer}>
+            <Stack align="stretch" gap="small">
+              <Field.Root invalid={invalidUrl}>
+                <Field.Label>Server URL</Field.Label>
+                <Input value={cleanupUrl} onValueChange={(value) => update({ cleanupUrl: value })} readOnly={disabled}
+                  maxLength={MAX_CLEANUP_URL_LENGTH} inputMode="url" autoCapitalize="none" autoComplete="off" spellCheck={false} />
+                <Field.Description>Any OpenAI-compatible API. Changing it removes the saved cleanup key.</Field.Description>
+                {invalidUrl ? <Field.Error match>Enter an http or https URL.</Field.Error> : null}
+              </Field.Root>
+              <Field.Root invalid={invalidModel}>
+                <Field.Label>Model</Field.Label>
+                <Input value={cleanupModel} onValueChange={(value) => update({ cleanupModel: value })} readOnly={disabled}
+                  maxLength={MAX_CLEANUP_MODEL_LENGTH} autoCapitalize="none" autoComplete="off" spellCheck={false} />
+                {invalidModel ? <Field.Error match>Enter a model name without spaces.</Field.Error> : null}
+              </Field.Root>
+              {readOnly || !serverDirty ? null : (
+                <Stack direction="row" gap="small">
+                  <Button type="submit" pending={pending?.kind === "preferences"}
+                    disabled={invalidUrl || invalidModel || (pending !== undefined && pending.kind !== "preferences")}>Save</Button>
+                  <Button type="button" hierarchy="tertiary" disabled={disabled}
+                    onClick={() => discard("cleanupUrl", "cleanupModel")}>Discard</Button>
+                </Stack>
+              )}
+            </Stack>
+          </form>
+        </details>
+      </Stack>
       {backend === "builtin" ? (
         <>
           <Separator />

@@ -118,6 +118,10 @@ test("Chromium previews Realtime text separately and inserts only the final on S
         input: { model: { provider, model: ids.model("faux-1"), thinking: "off" }, shared: false },
       }, call,
     )).workspace), ctx);
+    const preferences = {
+      builtinMode: "realtime", builtinLanguage: "en",
+      cleanupLevel: "clarity", cleanupUrl: "https://api.openai.com/v1", cleanupModel: "gpt-6-luna",
+    };
     const select = async (backend: "openai-realtime" | "openai") => {
       const response = await fetch(`${page.origin}${base}/settings`, {
         method: "PUT", redirect: "error", signal: AbortSignal.timeout(5000),
@@ -125,13 +129,13 @@ test("Chromium previews Realtime text separately and inserts only the final on S
           authorization: `Bearer ${server.token(page.as)}`, origin: page.origin,
           "x-dictate-source": "browser", "content-type": "application/json",
         },
-        body: JSON.stringify({ backend, model: "gpt-transcribe", language: "", prompt: "", builtinMode: "realtime", builtinLanguage: "en" }),
+        body: JSON.stringify({ backend, model: "gpt-transcribe", language: "", prompt: "", ...preferences }),
       });
       const body = await response.text();
       assert.equal(response.status, 200, body);
       assert.deepEqual(JSON.parse(body), {
-        backend, model: "gpt-transcribe", language: "", prompt: "", builtinMode: "realtime", builtinLanguage: "en", hasKey: false, metaHasKey: false,
-        removalPending: false, metaRemovalPending: false,
+        backend, model: "gpt-transcribe", language: "", prompt: "", ...preferences, hasKey: false, metaHasKey: false,
+        removalPending: false, metaRemovalPending: false, cleanupHasKey: false, cleanupRemovalPending: false,
       });
     };
     await select("openai-realtime");
@@ -271,6 +275,55 @@ test("Chromium previews Realtime text separately and inserts only the final on S
       assert.equal(await browser.evaluate(`${fixture}.tracks[4].readyState`), "ended");
       assert.deepEqual(await browser.evaluate(`${fixture}.calls()`), callCounts(4), "Discarded clip never uploads");
       await checkDraft(inserted, [edited, inserted]);
+      // With a cleanup key the final is rewritten before insertion and the spoken words stay copyable.
+      // The route is answered here: nothing reaches a cleanup server.
+      await select("openai-realtime");
+      const saved = await fetch(`${page.origin}${base}/cleanup-key`, {
+        method: "PUT", redirect: "error", signal: AbortSignal.timeout(5000), body: "test-cleanup-key",
+        headers: {
+          authorization: `Bearer ${server.token(page.as)}`, origin: page.origin,
+          "x-dictate-source": "browser", "content-type": "text/plain; charset=utf-8",
+        },
+      });
+      assert.equal(saved.status, 200);
+      await browser.evaluate(`(() => {
+        const next = window.fetch;
+        window.dictateCleanups = [];
+        window.fetch = (input, init) => {
+          if (!String(input).endsWith(${JSON.stringify(`${base}/cleanup`)})) return next(input, init);
+          window.dictateCleanups.push(JSON.parse(init.body).transcript);
+          return Promise.resolve(window.dictateCleanups.length === 1
+            ? Response.json({ transcript: "Ship it on Thursday." }) : new Response("", { status: 502 }));
+        };
+      })()`);
+      const finish = async (index: number, transcript: string) => {
+        await startLive(index);
+        await browser.click(mic("recording"));
+        await browser.wait(`${socket(index)}.controls.length > 0`);
+        await receive(index, { type: "final", transcript });
+      };
+      const spoken = "um ship it friday no wait thursday";
+      await finish(4, spoken);
+      const copy = 'button[aria-label="Copy raw transcript"]';
+      await browser.wait(`document.querySelector('${copy}')`);
+      // The phone resize replaced the editor, so only its text is checked from here.
+      const cleaned = `${inserted} Ship it on Thursday.`;
+      assert.equal(await browser.text(editor), cleaned);
+      assert.deepEqual(await browser.evaluate("window.dictateCleanups"), [spoken]);
+      assert.equal(await browser.evaluate(`(() => {
+        const box = document.querySelector('${copy}').getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
+      })()`), true);
+      if (process.env.DICTATE_SHOT) await browser.screenshot(`${process.env.DICTATE_SHOT}-raw.png`);
+      await browser.evaluate(`navigator.clipboard.writeText = (text) => { window.dictateCopied = text; return Promise.resolve(); }`);
+      await browser.click(copy);
+      await browser.wait(`window.dictateCopied === ${JSON.stringify(spoken)}`);
+      // A new recording drops the previous raw text; a failed cleanup inserts what was said.
+      await finish(5, "keep these words");
+      const fallback = `${cleaned} keep these words`;
+      await browser.wait(`document.body.textContent.includes("Cleanup failed. Inserted the raw transcript.")`);
+      assert.equal(await browser.text(editor), fallback);
+      assert.equal(await browser.evaluate(`document.querySelector('${copy}') === null`), true);
       assert.deepEqual(await conversationEntries(), before, "Dictation inserts into the draft but not the conversation");
       assert.deepEqual(browser.errors, []);
       assert.deepEqual(unexpected(server.errors), []);

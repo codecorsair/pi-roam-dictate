@@ -1,15 +1,16 @@
 import { join } from "node:path";
 import { pluginFile } from "@earendil-works/chord/plugins";
-import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
-import { Http, type HttpRequest, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
+import { contribute, type Ctx, defineFacet } from "@earendil-works/pi-roam/v1";
+import { Http, type HttpRequest, type HttpResponse, ServerRuntime } from "@earendil-works/pi-roam/v1/server";
 import { Secrets, withSecret } from "@earendil-works/pi-roam/v1/server/secrets";
 import { DictateFailure, transcribe } from "./bridge.ts";
+import { cleanupTranscript, MAX_CLEANUP_CHARS } from "./cleanup.ts";
 import { type BuiltinEngine, builtinEngine, contextTerms, type Recording } from "./engine.ts";
 import { DEFAULT_BUILTIN_LANGUAGE, packFor } from "./languages.ts";
 import { type ModelStore, modelStore } from "./model-store.ts";
 import { dictatePlugin } from "./plugin.ts";
 import { pcmBytes, recordingSeconds } from "./audio-limits.ts";
-import { CAPTURE_PROCESSOR, PCM_TYPE, TRANSCRIBE } from "./shared.ts";
+import { CAPTURE_PROCESSOR, CLEANUP, PCM_TYPE, TRANSCRIBE } from "./shared.ts";
 import { processor } from "./processor.ts";
 import { makeRealtimeServer } from "./realtime-server.ts";
 import { transcribeMeta } from "./meta.ts";
@@ -78,9 +79,10 @@ export default defineFacet((host, self) => {
           headers: { ...noStore, "Content-Type": "text/javascript; charset=utf-8" },
         }),
       },
+      [`POST ${CLEANUP}`]: { handler: cleanup },
       [`POST ${TRANSCRIBE}`]: {
         handler: async (request, ctx) => {
-          if (!isBrowserUpload(request) || !(await isOwner(ctx))) return response(403, "forbidden");
+          if (!isBrowserPost(request, PCM_TYPE) || !(await isOwner(ctx))) return response(403, "forbidden");
           const release = acquire();
           if (!release) return response(409, "busy");
           try {
@@ -125,7 +127,7 @@ export default defineFacet((host, self) => {
             return { kind: "json", value: { transcript }, headers: noStore };
           } catch (error) {
             if (!(error instanceof DictateFailure)) throw error; // Body length/transport errors belong to Roam.
-            return response({ unavailable: 503, busy: 409, timeout: 504, failed: 502 }[error.code], error.code);
+            return failureResponse(error);
           } finally {
             release();
           }
@@ -135,8 +137,36 @@ export default defineFacet((host, self) => {
   });
 });
 
-function isBrowserUpload(request: HttpRequest): boolean {
+/** Rewrites a finished transcript with the cleanup server; any failure leaves the browser its raw text. */
+async function cleanup(request: HttpRequest, ctx: Ctx): Promise<HttpResponse> {
+  if (!isBrowserPost(request, "application/json") || !(await isOwner(ctx))) return response(403, "forbidden");
+  // JSON may escape every character as six bytes.
+  const input = await request.json(MAX_CLEANUP_CHARS * 6 + 32) as { transcript?: unknown } | null;
+  const transcript = input?.transcript;
+  if (typeof transcript !== "string" || !transcript.trim() || transcript.length > MAX_CLEANUP_CHARS) {
+    return response(400, "invalid_transcript");
+  }
+  const current = await selection(ctx);
+  if (!current) return response(503, "unavailable");
+  const { cleanupLevel, cleanupUrl, cleanupModel, cleanupToken, cleanupRemoving, prompt } = current.selected;
+  if (cleanupLevel === "off" || !cleanupToken || cleanupRemoving) return response(409, "cleanup_off");
+  const options = { url: cleanupUrl, model: cleanupModel, level: cleanupLevel, terms: prompt };
+  try {
+    const secrets = await ctx.get(Secrets, {});
+    const text = await withSecret(secrets, { thing: current.thing, token: cleanupToken },
+      (key) => cleanupTranscript(key, transcript, options, ctx.abortSignal ?? new AbortController().signal), ctx);
+    return { kind: "json", value: { transcript: text }, headers: noStore };
+  } catch (error) {
+    return error instanceof DictateFailure ? failureResponse(error) : response(424, "cleanup_key_unavailable");
+  }
+}
+
+function failureResponse({ code }: DictateFailure) {
+  return response({ unavailable: 503, busy: 409, timeout: 504, failed: 502 }[code], code);
+}
+
+function isBrowserPost(request: HttpRequest, type: string): boolean {
   // Browser credentialed writes must be same-origin and non-simple; no CORS is exposed.
   const headers = request.headers;
-  return headers.get("origin") === request.origin && browserSource(request) && headers.get("content-type") === PCM_TYPE;
+  return headers.get("origin") === request.origin && browserSource(request) && headers.get("content-type") === type;
 }

@@ -48,7 +48,21 @@ Pick the provider in Dictate settings; it saves at once, and the page shows that
 | **Meta** | A dedicated Meta Model API key with access to `muse-voice-transcribe-1.0`. | After Stop. Roam forwards the clip to Meta at roughly playback speed. |
 | **Host service** | A browser-enabled `pi-dictate` **service** on the same Linux host as Roam, running as the same user. | After Stop. Roam hands the clip to the service over a local Unix socket; that service determines whether transcription is local or cloud-based. |
 
-Provider keys are stored in Roam’s vault and used only on the Roam server. Dictate does not reuse your chat model credentials or automatically fall back to another backend. Roam does not save clips to disk. Cloud transcription is subject to the chosen provider’s billing and data policies.
+Provider keys are stored in Roam’s vault and used only on the Roam server. Dictate does not reuse your chat model credentials or automatically fall back to another backend. Roam does not save clips to disk. [Transcript cleanup](#transcript-cleanup), if you turn it on, also sends the transcript to its server. Cloud transcription is subject to the chosen provider’s billing and data policies.
+
+## Transcript cleanup
+
+Optional, and off until you save a cleanup API key. After Stop, Dictate sends the finished transcript to a chat model, which removes filler words, applies your spoken corrections ("Friday, no wait, Thursday") and fixes misheard terms. It works with every transcription backend; the live preview stays raw.
+
+Under **Cleanup** in Dictate settings, save a key, then choose a level:
+
+- **Clarity** (default): also rewrites rambling speech for clarity.
+- **Light**: keeps your wording and sentence structure.
+- **Off**: inserts the raw transcript, and keeps the key.
+
+**Server and model** defaults to OpenAI (`https://api.openai.com/v1`) and `gpt-6-luna`. Any OpenAI-compatible Chat Completions API works, including a local one (a server that needs no key still needs some value saved). Changing the URL removes the saved key, so it is never sent to another server.
+
+The transcript and the **Context** field (your names and terms) are sent to that server. The cleanup key is separate from the transcription keys. A cleanup model can't hear the audio and can get things wrong: check the draft, or use the copy button beside the microphone to get the raw transcript. If cleanup fails or takes too long, the raw transcript is inserted.
 
 ## Built-in transcription
 

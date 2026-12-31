@@ -17,6 +17,29 @@ export function isBuiltinMode(value: unknown): value is BuiltinMode {
 
 export const MAX_PROMPT_LENGTH = 500;
 
+export const CLEANUP_LEVELS = ["off", "light", "clarity"] as const;
+export type CleanupLevel = (typeof CLEANUP_LEVELS)[number];
+export const DEFAULT_CLEANUP_URL = "https://api.openai.com/v1";
+export const DEFAULT_CLEANUP_MODEL = "gpt-6-luna";
+export const MAX_CLEANUP_URL_LENGTH = 200;
+export const MAX_CLEANUP_MODEL_LENGTH = 100;
+
+export function isCleanupLevel(value: unknown): value is CleanupLevel {
+  return CLEANUP_LEVELS.some((level) => level === value);
+}
+
+/** A server's base URL: `http` is for servers on your own machine or network. */
+export function isCleanupUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > MAX_CLEANUP_URL_LENGTH) return false;
+  const url = URL.parse(value);
+  return !!url && (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password &&
+    !url.search && !url.hash;
+}
+
+export function isCleanupModel(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_CLEANUP_MODEL_LENGTH && /^[\x21-\x7e]+$/.test(value);
+}
+
 // Assigned ISO 639-1 codes; blank requests automatic language detection.
 const languages = new Set((
   "aa ab ae af ak am an ar as av ay az ba be bg bi bm bn bo br bs ca ce ch co cr cs cu cv cy " +

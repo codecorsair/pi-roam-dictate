@@ -16,6 +16,7 @@
     "audio-limits.ts",
     "bridge.ts",
     "capture.ts",
+    "cleanup.ts",
     "credential-removal.ts",
     "meta.ts",
     "openai-realtime.ts",

@@ -14,7 +14,11 @@ import { DictateSettingsKind } from "../settings.ts";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const openaiKey = "test-openai-key-not-a-credential";
 const metaKey = "test-meta.key+not/a~credential==";
-const builtin = { builtinMode: "realtime", builtinLanguage: "en" };
+const cleanupKey = "gsk.test+cleanup/key";
+const builtin = {
+  builtinMode: "realtime", builtinLanguage: "en",
+  cleanupLevel: "clarity", cleanupUrl: "https://api.openai.com/v1", cleanupModel: "gpt-6-luna",
+};
 const unconfigured = { backend: "builtin", model: "gpt-transcribe", language: "", prompt: "", ...builtin };
 const defaults = { ...unconfigured, backend: "openai" };
 const selection = { backend: "meta", model: "gpt-transcribe", language: "fr", prompt: "Example vocabulary", ...builtin };
@@ -28,7 +32,10 @@ function keyBody(value: string): RequestInit {
 }
 
 function expected(preferences: typeof selection, hasKey = false, metaHasKey = false) {
-  return { ...preferences, hasKey, metaHasKey, removalPending: false, metaRemovalPending: false };
+  return {
+    ...preferences, hasKey, metaHasKey, removalPending: false, metaRemovalPending: false,
+    cleanupHasKey: false, cleanupRemovalPending: false,
+  };
 }
 
 // A freshly started SDK server can return before the file vault's singleton is ready.
@@ -57,7 +64,7 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     const stranger = await person(server, { name: "Not the Pi owner" }, ctx);
     let ownerToken = server.token(by);
     const request = async (
-      route: "settings" | "key" | "meta-key" | "transcribe" | "realtime-ticket" | "packs",
+      route: "settings" | "key" | "meta-key" | "cleanup" | "cleanup-key" | "transcribe" | "realtime-ticket" | "packs",
       init: RequestInit = {},
       options: { token?: string | null; origin?: string; browser?: boolean } = {},
     ) => {
@@ -72,7 +79,7 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
       const raw = await response.text();
       assert.equal(response.status, status, `${raw} ${JSON.stringify(server.errors)}`);
       assert.equal(response.headers.get("cache-control"), "no-store");
-      assert.ok(!raw.includes(openaiKey) && !raw.includes(metaKey) && !raw.includes(ownerToken), "Response contains no key or sign-in token");
+      assert.ok(!raw.includes(openaiKey) && !raw.includes(metaKey) && !raw.includes(cleanupKey) && !raw.includes(ownerToken), "Response contains no key or sign-in token");
       // Exact fields also ensure opaque vault tokens (including any renamed credential fields) do not escape.
       assert.deepEqual(typeof value === "string" ? raw : JSON.parse(raw), value);
     };
@@ -127,6 +134,10 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
     t.mock.method(globalThis, "fetch", (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.origin === `http://127.0.0.1:${server.port}`) return fetchLoopback(input, init);
+      if (url.href === "https://api.openai.com/v1/chat/completions") {
+        assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${cleanupKey}`);
+        return Promise.resolve(Response.json({ choices: [{ message: { content: "The draft." }, finish_reason: "stop" }] }));
+      }
       assert.equal(url.href, "https://api.openai.com/v1/audio/transcriptions");
       requests.push(init ?? {});
       return Promise.resolve(Response.json({ text: "Offline provider test" }));
@@ -159,6 +170,18 @@ test("Dictate settings are owner-only, persist, and expose no credential materia
       assert.equal(await refusedLength(recording(new Uint8Array(24_000 * 2 * 60 + 2))), 413, `${backend} still caps uploaded clips at one minute`);
     }
     assert.equal(requests.length, 1, "Rejected clips never reach the provider");
+
+    // Cleanup: off without its own key, then sent to the configured server; a new URL forgets the key.
+    const clean = () => request("cleanup", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ transcript: "um the draft" }),
+    });
+    const current = { ...defaults, backend: "meta" };
+    await check(await clean(), 409, { code: "cleanup_off" });
+    await check(await request("cleanup-key", keyBody(cleanupKey)), 200, { ...expected(current, true), cleanupHasKey: true });
+    await check(await clean(), 200, { transcript: "The draft." });
+    const moved = { ...current, cleanupUrl: "http://127.0.0.1:9/v1" };
+    await check(await request("settings", settingsBody(moved)), 200, expected(moved, true));
+    await check(await clean(), 409, { code: "cleanup_off" });
     assert.deepEqual(unexpected(server.errors), []);
   } finally {
     await server.close(ctx);
@@ -308,6 +331,28 @@ test("Dictate preferences and both credential controls work at desktop and phone
     await see("OpenAI API key removed.");
     await choose("Provider", "meta");
     await see("Meta API key saved.");
+    // Cleanup: its own key turns it on; the server settings are tucked away.
+    const cleanup = `${form} [data-dictate-cleanup]`;
+    await see("Save an API key to clean up transcripts.");
+    await browser.type(password("Cleanup"), cleanupKey);
+    await browser.click(`${keyForm("Cleanup")} button[type=submit]`);
+    await see("Cleanup API key saved.");
+    await pressed("Cleanup", "clarity");
+    await see("Cleanup uses it too.");
+    await choose("Cleanup", "light");
+    await browser.evaluate(`document.querySelector('${cleanup} summary').click()`);
+    assert.equal(await browser.evaluate(`(() => {
+      const boxes = [...document.querySelectorAll('${cleanup} input')].map((input) => input.getBoundingClientRect());
+      return boxes.length === 3 && boxes.every((box) => box.width > 0 && box.left >= 0 && box.right <= innerWidth);
+    })()`), true);
+    const shot = async (name: string) => {
+      if (!process.env.DICTATE_SHOT) return;
+      await browser.evaluate(`document.querySelector('${cleanup}').scrollIntoView()`);
+      await browser.screenshot(`${process.env.DICTATE_SHOT}-${name}.png`);
+    };
+    await shot("settings-phone");
+    await browser.size(DESKTOP);
+    await shot("settings-desktop");
     assert.deepEqual(browser.errors, []);
     assert.deepEqual(unexpected(page.server.errors), []);
   } finally {

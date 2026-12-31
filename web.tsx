@@ -4,11 +4,11 @@ import { thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { recordingSeconds } from "./audio-limits.ts";
-import { isBackend } from "./preferences.ts";
+import { isBackend, isCleanupLevel } from "./preferences.ts";
 import { capture, pcm16, type Capture } from "./capture.ts";
 import { MODEL_DOWNLOADING, RealtimeBrowserError, startRealtime, type RealtimeTurn } from "./realtime-browser.ts";
 import { resampler } from "./resampler.ts";
-import { MAX_SECONDS, PCM_TYPE, SETTINGS, SOURCE_HEADER, TRANSCRIBE, type Settings } from "./shared.ts";
+import { CLEANUP, MAX_SECONDS, PCM_TYPE, SETTINGS, SOURCE_HEADER, TRANSCRIBE, type Settings } from "./shared.ts";
 import styles from "./web.module.css";
 import { DictateSettingsKind, messages } from "./settings.ts";
 import { DictateSettings } from "./settings-web.tsx";
@@ -67,12 +67,13 @@ function useOwnerScope({ workspace, session, conversation }: ComposerButtonProps
   return me?.kind === "person" && me.owner ? JSON.stringify([me.person, workspace, session, conversation]) : null;
 }
 
-type Phase = "idle" | "permission" | "connecting" | "recording" | "live" | "working";
+type Phase = "idle" | "permission" | "connecting" | "recording" | "live" | "working" | "cleaning";
 type Job = {
   abort: AbortController;
   phase: Phase;
   capture?: Capture;
   realtime?: RealtimeTurn;
+  cleanup?: boolean;
   maxSeconds: number;
   liveDeadline?: number;
   timer?: number;
@@ -115,6 +116,7 @@ const phases: Record<Phase, string> = {
   recording: "Recording",
   live: "Recording live",
   working: "Transcribing…",
+  cleaning: "Cleaning up…",
 };
 const isRecording = (phase: Phase) => phase === "recording" || phase === "live";
 const limitLabel = (seconds: number) => seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
@@ -131,19 +133,46 @@ const errors: Record<number, string> = {
   504: "Transcription timed out. Try a shorter clip.",
 };
 
+/** The cleaned transcript, or `undefined` when it could not be had. */
+async function cleanUp(transcript: string, signal: AbortSignal): Promise<string | undefined> {
+  const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);
+  if (!token) return;
+  try {
+    const response = await fetch(CLEANUP, {
+      method: "POST", credentials: "same-origin", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", [SOURCE_HEADER]: "browser" },
+      body: JSON.stringify({ transcript }),
+    });
+    if (!response.ok) return;
+    const result = await response.json() as { transcript?: unknown } | null;
+    if (typeof result?.transcript === "string") return result.transcript.trim() || undefined;
+  } catch {
+    // The raw transcript is inserted instead.
+  }
+}
+
 class DictateSettingsError extends Error {}
 
-async function readBackend(token: string, signal: AbortSignal): Promise<{ backend: Settings["backend"]; live: boolean }> {
+type Mode = { backend: Settings["backend"]; live: boolean; cleanup: boolean };
+
+async function readMode(token: string, signal: AbortSignal): Promise<Mode> {
   try {
     const response = await fetch(SETTINGS, {
       method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
       headers: { Authorization: `Bearer ${token}`, [SOURCE_HEADER]: "browser" },
     });
     if (!response.ok) throw new DictateSettingsError(errors[response.status] ?? "Couldn’t load Dictate settings. Try again.");
-    const result = await response.json() as { backend?: unknown; builtinMode?: unknown } | null;
+    const result = await response.json() as {
+      backend?: unknown; builtinMode?: unknown; cleanupLevel?: unknown; cleanupHasKey?: unknown; cleanupRemovalPending?: unknown;
+    } | null;
     const backend = result?.backend;
     if (isBackend(backend)) {
-      return { backend, live: backend === "openai-realtime" || (backend === "builtin" && result?.builtinMode === "realtime") };
+      return {
+        backend,
+        live: backend === "openai-realtime" || (backend === "builtin" && result?.builtinMode === "realtime"),
+        cleanup: isCleanupLevel(result?.cleanupLevel) && result.cleanupLevel !== "off" &&
+          result.cleanupHasKey === true && result.cleanupRemovalPending !== true,
+      };
     }
   } catch (error) {
     if (error instanceof DictateSettingsError) throw error;
@@ -154,6 +183,8 @@ async function readBackend(token: string, signal: AbortSignal): Promise<{ backen
 function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scope: string; preview: PreviewStore }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [notice, setNotice] = useState("");
+  // The words as spoken, kept while cleanup's edit is in the draft.
+  const [raw, setRaw] = useState("");
   const current = useRef<Job | null>(null);
   // The composer can re-render while recording. Insert into its current editor at its current caret.
   const editor = useRef({ insert, focus });
@@ -162,7 +193,8 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
   useLayoutEffect(() => {
     function hide() {
       const job = current.current;
-      if (job && (job.phase !== "working" || job.realtime)) stopJob(job, BACKGROUNDED);
+      const finishing = job?.phase === "working" || job?.phase === "cleaning";
+      if (job && (!finishing || job.realtime)) stopJob(job, BACKGROUNDED);
     }
     function visibilityChanged() { if (document.hidden) hide(); }
     document.addEventListener("visibilitychange", visibilityChanged);
@@ -192,14 +224,24 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
     job.phase = next;
     setPhase(next);
   }
-  function insertFinal(job: Job, transcript: string) {
+  async function insertFinal(job: Job, transcript: string) {
     if (current.current !== job) return;
     if (job.realtime && document.hidden) return stopJob(job, BACKGROUNDED);
-    const text = transcript.trim();
-    if (!text) return stopJob(job, "No speech recognized.");
+    const spoken = transcript.trim();
+    if (!spoken) return stopJob(job, "No speech recognized.");
+    let cleaned: string | undefined;
+    if (job.cleanup) {
+      clearTimeout(job.timer);
+      update(job, "cleaning");
+      cleaned = await cleanUp(spoken, job.abort.signal);
+      if (current.current !== job) return;
+      if (job.realtime && document.hidden) return stopJob(job, BACKGROUNDED);
+    }
+    const text = cleaned ?? spoken;
     editor.current.insert(text);
     editor.current.focus();
-    stopJob(job);
+    stopJob(job, job.cleanup && cleaned === undefined ? "Cleanup failed. Inserted the raw transcript." : "");
+    if (text !== spoken) setRaw(spoken);
   }
   async function finishLive(job: Job, turn: RealtimeTurn) {
     if (!canSendLive(job)) return;
@@ -210,7 +252,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       if (!canSendLive(job)) return;
       clearTimeout(job.timer);
       job.timer = window.setTimeout(() => stopJob(job, "Realtime transcription timed out. Try again."), 130_000);
-      insertFinal(job, await turn.finish());
+      await insertFinal(job, await turn.finish());
     } catch (error) {
       stopJob(job, error instanceof RealtimeBrowserError ? error.message : "Couldn’t finish dictation. Try again.");
     }
@@ -242,7 +284,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       }
       const result = await response.json() as { transcript?: unknown } | null;
       if (typeof result?.transcript !== "string") return stopJob(job, "Transcription failed. Try again.");
-      insertFinal(job, result.transcript);
+      await insertFinal(job, result.transcript);
     } catch {
       stopJob(job, "Couldn’t finish dictation. Try again.");
     }
@@ -275,6 +317,7 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
     const job: Job = { phase: "permission", abort: new AbortController(), maxSeconds: MAX_SECONDS };
     current.current = job;
     setNotice("");
+    setRaw("");
     update(job, "permission");
     // A clip reaching its cap without explicit Stop must never upload. A live
     // turn hitting the cap must not send any more audio or issue Stop.
@@ -289,10 +332,11 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       // Prepare the mic in the click for Safari, but don't attach the worklet
       // to it until the authenticated mode (and, for live, relay readiness) is known.
       job.capture = capture(signal, reachedLimit, () => stopJob(job, "Microphone disconnected."));
-      const [{ backend, live }] = await Promise.all([readBackend(token, signal), job.capture.ready]);
+      const [{ backend, live, cleanup }] = await Promise.all([readMode(token, signal), job.capture.ready]);
       if (current.current !== job) return;
       if (document.hidden) return stopJob(job, BACKGROUNDED);
       job.maxSeconds = recordingSeconds(backend);
+      job.cleanup = cleanup;
       if (live) {
         update(job, "connecting");
         const turn = await startRealtime(token, signal, (error) => stopJob(job, error.message), (snapshot) => {
@@ -337,6 +381,14 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
   return (
     <span className={styles.control}>
       <span className={styles.status} role="status" aria-live="polite">{status}</span>
+      {raw && phase === "idle" && (
+        <IconButton aria-label="Copy raw transcript" title="Copy raw transcript" hierarchy="tertiary" type="button" onClick={() => {
+          void navigator.clipboard.writeText(raw).then(
+            () => setNotice("Raw transcript copied."), () => setNotice("Couldn’t copy the raw transcript."));
+        }}>
+          <CopyIcon />
+        </IconButton>
+      )}
       <IconButton aria-label={label} title={label} hierarchy="tertiary" type="button" data-dictate-phase={recording ? "recording" : phase}
         className={recording ? styles.recording : undefined} onClick={() => void press()}>
         <DictateIcon phase={phase} size={18} />
@@ -349,6 +401,14 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
         <DictateIcon phase="working" size={18} />
       </IconButton>}
     </span>
+  );
+}
+
+function CopyIcon() {
+  return (
+    <svg aria-hidden="true" width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h9" />
+    </svg>
   );
 }
 

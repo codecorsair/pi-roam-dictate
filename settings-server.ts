@@ -4,21 +4,27 @@ import { Secrets } from "@earendil-works/pi-roam/v1/server/secrets";
 import { removeCredential } from "./credential-removal.ts";
 import { DEFAULT_BUILTIN_LANGUAGE, packFor, PACKS } from "./languages.ts";
 import type { ModelStore } from "./model-store.ts";
-import { BACKENDS, BUILTIN_MODES, DEFAULT_OPENAI_MODEL, isBackend, isBuiltinMode, isLanguage } from "./preferences.ts";
+import {
+  BACKENDS, BUILTIN_MODES, CLEANUP_LEVELS, DEFAULT_CLEANUP_MODEL, DEFAULT_CLEANUP_URL, DEFAULT_OPENAI_MODEL, isBackend,
+  isBuiltinMode, isCleanupLevel, isCleanupModel, isCleanupUrl, isLanguage, MAX_CLEANUP_MODEL_LENGTH, MAX_CLEANUP_URL_LENGTH,
+} from "./preferences.ts";
 import { dictatePlugin } from "./plugin.ts";
 import { DictateSettingsKind } from "./settings.ts";
-import { KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, PACKS_ROUTE, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
+import { CLEANUP_KEY, KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, PACKS_ROUTE, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
 
 const fields = {
   backend: oneOf(...BACKENDS), model: oneOf(DEFAULT_OPENAI_MODEL),
   language: str({ max: 2 }), prompt: str({ max: MAX_PROMPT_LENGTH }),
   token: str(), removing: bool(), metaToken: str(), metaRemoving: bool(),
   builtinMode: oneOf(...BUILTIN_MODES), builtinLanguage: str({ max: 32 }),
+  cleanupLevel: oneOf(...CLEANUP_LEVELS), cleanupUrl: str({ max: MAX_CLEANUP_URL_LENGTH }),
+  cleanupModel: str({ max: MAX_CLEANUP_MODEL_LENGTH }), cleanupToken: str(), cleanupRemoving: bool(),
 };
 const rows = dictatePlugin.table("settings", { version: 1, columns: { thing: ThingId, backend: str<Settings["backend"]>(), language: str(), prompt: str(), token: str(), removing: bool() }, key: ["thing"] });
 // Leave the installed v1 table intact; old stored clip model IDs are deliberately replaced on read.
 const providers = dictatePlugin.table("provider-settings", { version: 1, columns: { thing: ThingId, model: str(), metaToken: str(), metaRemoving: bool() }, key: ["thing"] });
 const builtins = dictatePlugin.table("builtin-settings", { version: 1, columns: { thing: ThingId, mode: str<Settings["builtinMode"]>(), language: str() }, key: ["thing"] });
+const cleanups = dictatePlugin.table("cleanup-settings", { version: 1, columns: { thing: ThingId, level: str<Settings["cleanupLevel"]>(), url: str(), model: str(), token: str(), removing: bool() }, key: ["thing"] });
 const Store = dictatePlugin.local("settings-store", {
   version: 1,
   params: {},
@@ -29,18 +35,26 @@ const Store = dictatePlugin.local("settings-store", {
 });
 
 type Credential = { token: string; removing: boolean };
-type Selection = Settings & Credential & { metaToken: string; metaRemoving: boolean };
+type Selection = Settings & Credential & {
+  metaToken: string; metaRemoving: boolean; cleanupToken: string; cleanupRemoving: boolean;
+};
+type CredentialName = "openai" | "meta" | "cleanup";
+const credentialRoutes: Record<string, CredentialName> = { [KEY]: "openai", [META_KEY]: "meta", [CLEANUP_KEY]: "cleanup" };
 
-function credentialFor(selected: Selection, meta: boolean): Credential {
-  return meta ? { token: selected.metaToken, removing: selected.metaRemoving } : { token: selected.token, removing: selected.removing };
+function credentialFor(selected: Selection, name: CredentialName): Credential {
+  if (name === "meta") return { token: selected.metaToken, removing: selected.metaRemoving };
+  if (name === "cleanup") return { token: selected.cleanupToken, removing: selected.cleanupRemoving };
+  return { token: selected.token, removing: selected.removing };
 }
 
-function withCredential(selected: Selection, meta: boolean, { token, removing }: Credential): Selection {
-  return meta ? { ...selected, metaToken: token, metaRemoving: removing } : { ...selected, token, removing };
+function withCredential(selected: Selection, name: CredentialName, { token, removing }: Credential): Selection {
+  if (name === "meta") return { ...selected, metaToken: token, metaRemoving: removing };
+  if (name === "cleanup") return { ...selected, cleanupToken: token, cleanupRemoving: removing };
+  return { ...selected, token, removing };
 }
 
 function retainedTokens(selected: Selection): string[] {
-  return [selected.token, selected.metaToken].filter(Boolean);
+  return [selected.token, selected.metaToken, selected.cleanupToken].filter(Boolean);
 }
 
 export async function selection(ctx: Ctx) {
@@ -64,22 +78,26 @@ export function codeResponse(status: number, code: string): HttpResponse {
   return { kind: "json", status, headers: noStore, value: { code } };
 }
 
-function status({ backend, model, language, prompt, builtinMode, builtinLanguage, token, removing, metaToken, metaRemoving }: Selection): HttpResponse {
+function status(selected: Selection): HttpResponse {
+  const { token, removing, metaToken, metaRemoving, cleanupToken, cleanupRemoving, ...settings } = selected;
   return { kind: "json", headers: noStore, value: {
-    backend, model, language, prompt, builtinMode, builtinLanguage, hasKey: token !== "" || removing, removalPending: removing,
+    ...settings, hasKey: token !== "" || removing, removalPending: removing,
     metaHasKey: metaToken !== "" || metaRemoving, metaRemovalPending: metaRemoving,
+    cleanupHasKey: cleanupToken !== "" || cleanupRemoving, cleanupRemovalPending: cleanupRemoving,
   } };
 }
 
 function settingsOf(input: unknown): Settings | undefined {
   if (!input || typeof input !== "object" || !("backend" in input) || !("language" in input) || !("prompt" in input) || !("model" in input) ||
-      !("builtinMode" in input) || !("builtinLanguage" in input)) return;
-  const { backend, model, language, prompt, builtinMode, builtinLanguage } = input;
-  if (Object.keys(input).length !== 6 || !isBackend(backend) || !isBuiltinMode(builtinMode) ||
+      !("builtinMode" in input) || !("builtinLanguage" in input) ||
+      !("cleanupLevel" in input) || !("cleanupUrl" in input) || !("cleanupModel" in input)) return;
+  const { backend, model, language, prompt, builtinMode, builtinLanguage, cleanupLevel, cleanupUrl, cleanupModel } = input;
+  if (Object.keys(input).length !== 9 || !isBackend(backend) || !isBuiltinMode(builtinMode) ||
       typeof builtinLanguage !== "string" || !packFor(builtinLanguage) ||
+      !isCleanupLevel(cleanupLevel) || !isCleanupUrl(cleanupUrl) || !isCleanupModel(cleanupModel) ||
       model !== DEFAULT_OPENAI_MODEL || typeof language !== "string" || !isLanguage(language) ||
       typeof prompt !== "string" || prompt.length > MAX_PROMPT_LENGTH || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(prompt)) return;
-  return { backend, model, language, prompt, builtinMode, builtinLanguage };
+  return { backend, model, language, prompt, builtinMode, builtinLanguage, cleanupLevel, cleanupUrl, cleanupModel };
 }
 
 export function serveSettings(
@@ -88,6 +106,7 @@ export function serveSettings(
 ) {
   thingServer(host, DictateSettingsKind, { implement: () => ({}) });
   host.serve(Store, (_params, self) => {
+    const cleanupTable = self.table(cleanups);
     const table = self.table(rows);
     const providerTable = self.table(providers);
     const builtinTable = self.table(builtins);
@@ -95,12 +114,17 @@ export function serveSettings(
       const row = await tx.get(table, { thing });
       const provider = await tx.get(providerTable, { thing });
       const builtin = await tx.get(builtinTable, { thing });
+      const cleanup = await tx.get(cleanupTable, { thing });
       return {
         // Any saved choice or key wrote a row, so only a setup nobody configured starts on the built-in backend.
         backend: row?.backend ?? "builtin", language: row?.language ?? "", prompt: row?.prompt ?? "",
         token: row?.token ?? "", removing: row?.removing ?? false,
         model: DEFAULT_OPENAI_MODEL, metaToken: provider?.metaToken ?? "", metaRemoving: provider?.metaRemoving ?? false,
         builtinMode: builtin?.mode ?? "realtime", builtinLanguage: builtin?.language ?? DEFAULT_BUILTIN_LANGUAGE,
+        // Nothing is sent without a key, so saving one is what turns cleanup on.
+        cleanupLevel: cleanup?.level ?? "clarity", cleanupUrl: cleanup?.url ?? DEFAULT_CLEANUP_URL,
+        cleanupModel: cleanup?.model ?? DEFAULT_CLEANUP_MODEL,
+        cleanupToken: cleanup?.token ?? "", cleanupRemoving: cleanup?.removing ?? false,
       };
     }, ctx);
     const active = self.get(OneThing, { kind: DictateSettingsKind.name });
@@ -112,11 +136,17 @@ export function serveSettings(
     }, () => {});
     return {
       read: ({ thing }, ctx) => read(thing, ctx),
-      write: async ({ thing, model, metaToken, metaRemoving, builtinMode, builtinLanguage, ...row }, ctx) => {
+      write: async ({
+        thing, model, metaToken, metaRemoving, builtinMode, builtinLanguage,
+        cleanupLevel, cleanupUrl, cleanupModel, cleanupToken, cleanupRemoving, ...row
+      }, ctx) => {
         await self.tx(async (tx) => {
           await tx.put(table, { thing, ...row });
           await tx.put(providerTable, { thing, model, metaToken, metaRemoving });
           await tx.put(builtinTable, { thing, mode: builtinMode, language: builtinLanguage });
+          await tx.put(cleanupTable, {
+            thing, level: cleanupLevel, url: cleanupUrl, model: cleanupModel, token: cleanupToken, removing: cleanupRemoving,
+          });
         }, ctx);
         return null;
       },
@@ -145,7 +175,11 @@ export function serveSettings(
         if (!current) return codeResponse(503, "unavailable");
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
         const value = { ...current.selected, ...settings };
+        // A saved key is for the server it was saved with: it never follows a changed URL elsewhere.
+        const moved = value.cleanupUrl !== current.selected.cleanupUrl && value.cleanupToken !== "";
+        if (moved) Object.assign(value, { cleanupToken: "", cleanupRemoving: false });
         await current.store.write({ thing: current.thing, ...value }, ctx);
+        if (moved) await (await ctx.get(Secrets, {})).keepOnly({ thing: current.thing, tokens: retainedTokens(value) }, ctx);
         const before = current.selected;
         // A change of what a live recording is being recognized with ends it.
         if ((before.backend === "openai-realtime" && value.backend !== "openai-realtime") ||
@@ -153,18 +187,18 @@ export function serveSettings(
               value.builtinLanguage !== before.builtinLanguage))) invalidateRealtime("mode_changed");
         return status(value);
       }
-      const meta = request.path === META_KEY;
+      const name = credentialRoutes[request.path]!;
       if (request.method === "DELETE") {
         const current = await selection(ctx);
         if (!current) return codeResponse(503, "unavailable");
         const { thing, store, selected } = current;
         const secrets = await ctx.get(Secrets, {});
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
-        const removed = withCredential(selected, meta, { token: "", removing: false });
-        await removeCredential(credentialFor(selected, meta),
+        const removed = withCredential(selected, name, { token: "", removing: false });
+        await removeCredential(credentialFor(selected, name),
           async (value) => {
-            await store.write({ thing, ...withCredential(selected, meta, value) }, ctx);
-            if (!meta) invalidateRealtime("openai_key_unavailable");
+            await store.write({ thing, ...withCredential(selected, name, value) }, ctx);
+            if (name === "openai") invalidateRealtime("openai_key_unavailable");
           },
           () => secrets.keepOnly({ thing, tokens: retainedTokens(removed) }, ctx));
         return status(removed);
@@ -178,16 +212,16 @@ export function serveSettings(
           size += part.byteLength;
         }
         const bytes = key.subarray(0, size);
-        if (!size || !(meta ? isMetaKey(bytes) : bytes.every(isKeyByte))) return codeResponse(400, "invalid_key");
+        if (!size || !keyChecks[name](bytes)) return codeResponse(400, "invalid_key");
         const current = await selection(ctx);
         if (!current) return codeResponse(503, "unavailable");
         const { thing, store, selected } = current;
         const secrets = await ctx.get(Secrets, {});
         if (!(await isOwner(ctx))) return codeResponse(403, "forbidden");
         const token = await secrets.put({ thing, value: bytes }, ctx);
-        const value = withCredential(selected, meta, { token, removing: false });
+        const value = withCredential(selected, name, { token, removing: false });
         await store.write({ thing, ...value }, ctx);
-        if (!meta) invalidateRealtime("openai_key_unavailable");
+        if (name === "openai") invalidateRealtime("openai_key_unavailable");
         await secrets.keepOnly({ thing, tokens: retainedTokens(value) }, ctx);
         return status(value);
       } finally {
@@ -225,6 +259,8 @@ export function serveSettings(
     [`DELETE ${KEY}`]: { handler: handle },
     [`PUT ${META_KEY}`]: { handler: handle },
     [`DELETE ${META_KEY}`]: { handler: handle },
+    [`PUT ${CLEANUP_KEY}`]: { handler: handle },
+    [`DELETE ${CLEANUP_KEY}`]: { handler: handle },
   };
 }
 
@@ -232,6 +268,13 @@ function isKeyByte(byte: number): boolean {
   return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
     (byte >= 48 && byte <= 57) || byte === 45 || byte === 95;
 }
+
+const keyChecks: Record<CredentialName, (bytes: Uint8Array) => boolean> = {
+  openai: (bytes) => bytes.every(isKeyByte),
+  meta: isMetaKey,
+  // Any compatible server's key: printable ASCII without spaces.
+  cleanup: (bytes) => bytes.every((byte) => byte >= 0x21 && byte <= 0x7e),
+};
 
 // RFC 6750 b64token, checked in-place so the wipe also covers validation.
 function isMetaKey(bytes: Uint8Array): boolean {
