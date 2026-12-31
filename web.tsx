@@ -193,8 +193,8 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
   useLayoutEffect(() => {
     function hide() {
       const job = current.current;
-      const finishing = job?.phase === "working" || job?.phase === "cleaning";
-      if (job && (!finishing || job.realtime)) stopJob(job, BACKGROUNDED);
+      // A job being cleaned up already has its transcript: it is inserted even if the page is left.
+      if (job && job.phase !== "cleaning" && (job.phase !== "working" || job.realtime)) stopJob(job, BACKGROUNDED);
     }
     function visibilityChanged() { if (document.hidden) hide(); }
     document.addEventListener("visibilitychange", visibilityChanged);
@@ -235,7 +235,6 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       update(job, "cleaning");
       cleaned = await cleanUp(spoken, job.abort.signal);
       if (current.current !== job) return;
-      if (job.realtime && document.hidden) return stopJob(job, BACKGROUNDED);
     }
     const text = cleaned ?? spoken;
     editor.current.insert(text);

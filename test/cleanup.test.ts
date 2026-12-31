@@ -25,13 +25,15 @@ test("sends the transcript as delimited text with the level and terms, and retur
 });
 
 test("asks again without the reasoning setting when the server rejects it", async () => {
-  const efforts: unknown[] = [];
-  const text = await cleanupTranscript(key, raw, options, new AbortController().signal, async (_url, init) => {
-    efforts.push(JSON.parse(String(init?.body)).reasoning_effort);
-    return efforts.length === 1 ? new Response("", { status: 400 }) : answer("Rename it.");
-  });
-  assert.equal(text, "Rename it.");
-  assert.deepEqual(efforts, ["none", undefined]);
+  for (const status of [400, 422]) {
+    const efforts: unknown[] = [];
+    const text = await cleanupTranscript(key, raw, options, new AbortController().signal, async (_url, init) => {
+      efforts.push(JSON.parse(String(init?.body)).reasoning_effort);
+      return efforts.length === 1 ? new Response("", { status }) : answer("Rename it.");
+    });
+    assert.equal(text, "Rename it.");
+    assert.deepEqual(efforts, ["none", undefined]);
+  }
 });
 
 test("refuses an answer that should not replace the raw transcript", async () => {
@@ -48,5 +50,5 @@ test("refuses an answer that should not replace the raw transcript", async () =>
 
 test("a server URL is plain http or https", () => {
   assert(isCleanupUrl("http://localhost:11434/v1"));
-  for (const url of ["ftp://x", "https://user:secret@x/v1", "https://x/v1?key=1", "api.openai.com"]) assert(!isCleanupUrl(url));
+  for (const url of ["ftp://x", "https://user:secret@x/v1", "https://x/v1?key=1", "https://x/v1?", "https://x/v1#", "https://x/v1 ", "api.openai.com"]) assert(!isCleanupUrl(url));
 });

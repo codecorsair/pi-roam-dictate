@@ -222,6 +222,12 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
       event.preventDefault();
       const input = keyInput.current;
       if (disabled || !input || currentWrite.current) return;
+      if (credential === "cleanup" && serverDirty) {
+        // The key would be saved for the old server, and could be sent there.
+        setNotice("");
+        setError("Save or discard the server change first.");
+        return;
+      }
       const key = input.value;
       input.value = "";
       // Meta uses RFC 6750 b64token; OpenAI retains its existing alphabet; cleanup servers set their own.

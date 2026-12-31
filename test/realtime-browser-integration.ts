@@ -292,8 +292,8 @@ test("Chromium previews Realtime text separately and inserts only the final on S
         window.fetch = (input, init) => {
           if (!String(input).endsWith(${JSON.stringify(`${base}/cleanup`)})) return next(input, init);
           window.dictateCleanups.push(JSON.parse(init.body).transcript);
-          return Promise.resolve(window.dictateCleanups.length === 1
-            ? Response.json({ transcript: "Ship it on Thursday." }) : new Response("", { status: 502 }));
+          if (window.dictateCleanups.length > 1) return Promise.resolve(new Response("", { status: 502 }));
+          return new Promise((resolve) => { window.dictateRelease = () => resolve(Response.json({ transcript: "Ship it on Thursday." })); });
         };
       })()`);
       const finish = async (index: number, transcript: string) => {
@@ -304,6 +304,9 @@ test("Chromium previews Realtime text separately and inserts only the final on S
       };
       const spoken = "um ship it friday no wait thursday";
       await finish(4, spoken);
+      // Leaving the page during cleanup keeps the finished transcript.
+      await browser.wait("window.dictateRelease");
+      await browser.evaluate('window.dispatchEvent(new PageTransitionEvent("pagehide")); window.dictateRelease()');
       const copy = 'button[aria-label="Copy raw transcript"]';
       await browser.wait(`document.querySelector('${copy}')`);
       // The phone resize replaced the editor, so only its text is checked from here.

@@ -56,7 +56,7 @@ export async function cleanupTranscript(
   try {
     // Reasoning only adds delay here, but not every server or model accepts the setting.
     let response = await send({ reasoning_effort: "none" });
-    if (response.status === 400) {
+    if (response.status === 400 || response.status === 422) {
       await response.body?.cancel();
       response = await send({});
     }

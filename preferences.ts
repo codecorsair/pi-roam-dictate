@@ -30,10 +30,10 @@ export function isCleanupLevel(value: unknown): value is CleanupLevel {
 
 /** A server's base URL: `http` is for servers on your own machine or network. */
 export function isCleanupUrl(value: unknown): value is string {
-  if (typeof value !== "string" || value.length > MAX_CLEANUP_URL_LENGTH) return false;
-  const url = URL.parse(value);
-  return !!url && (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password &&
-    !url.search && !url.hash;
+  // Spaces, `?` and `#` would end up inside the request path. `URL.canParse`, as older browsers lack `URL.parse`.
+  if (typeof value !== "string" || value.length > MAX_CLEANUP_URL_LENGTH || /[\s?#]/.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password;
 }
 
 export function isCleanupModel(value: unknown): value is string {
