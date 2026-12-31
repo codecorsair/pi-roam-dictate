@@ -17,6 +17,9 @@ export function isBuiltinMode(value: unknown): value is BuiltinMode {
 
 export const MAX_PROMPT_LENGTH = 500;
 
+/** Kept in this browser, not on the host: it depends on the device's microphone and speakers. */
+export const PROCESSING_KEY = "jbcode.dictate.audio-processing";
+
 export const CLEANUP_LEVELS = ["off", "light", "clarity"] as const;
 export type CleanupLevel = (typeof CLEANUP_LEVELS)[number];
 export const DEFAULT_CLEANUP_URL = "https://api.openai.com/v1";

@@ -18,8 +18,11 @@ export type Capture = {
   readonly finish: () => Promise<ArrayBuffer>;
 };
 
-/** Must start inside the click: iOS needs activation to resume Web Audio. */
-export function capture(signal: AbortSignal, full: () => void, lost: () => void): Capture {
+/**
+ * Must start inside the click: iOS needs activation to resume Web Audio.
+ * `processing` is the browser's echo cancellation, noise suppression and automatic volume.
+ */
+export function capture(signal: AbortSignal, full: () => void, lost: () => void, processing: boolean): Capture {
   const audio = new AudioContext();
   let stream: MediaStream | undefined;
   let source: MediaStreamAudioSourceNode | undefined;
@@ -58,7 +61,8 @@ export function capture(signal: AbortSignal, full: () => void, lost: () => void)
   }
   signal.addEventListener("abort", abort, { once: true });
 
-  const mic = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false }).then((obtained) => {
+  const audioConstraints = { channelCount: 1, echoCancellation: processing, noiseSuppression: processing, autoGainControl: processing };
+  const mic = navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false }).then((obtained) => {
     stream = obtained;
     if (signal.aborted) release(); // Cancelling the UI cannot dismiss a browser permission prompt.
     signal.throwIfAborted();

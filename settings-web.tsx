@@ -7,7 +7,7 @@ import { Slider } from "./slider-web.tsx";
 import { LANGUAGE_NAMES, packFor } from "./languages.ts";
 import {
   DEFAULT_OPENAI_MODEL, isBackend, isBuiltinMode, isCleanupLevel, isCleanupModel, isCleanupUrl, isLanguage,
-  MAX_CLEANUP_MODEL_LENGTH, MAX_CLEANUP_URL_LENGTH, OPENAI_REALTIME_MODEL,
+  MAX_CLEANUP_MODEL_LENGTH, MAX_CLEANUP_URL_LENGTH, OPENAI_REALTIME_MODEL, PROCESSING_KEY
 } from "./preferences.ts";
 import type { DictateSettingsKind } from "./settings.ts";
 import { CLEANUP_KEY, KEY, MAX_KEY_LENGTH, MAX_PROMPT_LENGTH, META_KEY, SETTINGS, SOURCE_HEADER, type Settings } from "./shared.ts";
@@ -92,6 +92,23 @@ async function request(route: string, signal: AbortSignal, init: RequestInit = {
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof SettingsRequestError ? error.message : fallback;
+}
+
+const processingOptions = [
+  { value: "off", label: "Off" },
+  { value: "on", label: "On" },
+] as const;
+
+/** Saves in this browser at once, apart from the host settings. */
+function AudioProcessing() {
+  const [value, setValue] = useState<"off" | "on">(() => localStorage.getItem(PROCESSING_KEY) === "on" ? "on" : "off");
+  return (
+    <Stack align="stretch" gap="small">
+      <Slider label="Browser audio processing" options={processingOptions} value={value} readOnly={false}
+        onPick={(next) => { localStorage.setItem(PROCESSING_KEY, next); setValue(next); }} />
+      <RowNote>Echo cancellation, noise suppression and automatic volume, for this browser only. Try On with speakers or in a noisy room.</RowNote>
+    </Stack>
+  );
 }
 
 function SettingsForm({ readOnly }: { readOnly: boolean }) {
@@ -315,6 +332,7 @@ function SettingsForm({ readOnly }: { readOnly: boolean }) {
         ) : null}
         <RowNote>{descriptions[backend]}</RowNote>
       </Stack>
+      <AudioProcessing />
 
       {backend === "builtin" || openAI || saved.cleanupHasKey ? (
         <form aria-label="Transcription settings" onSubmit={saveText}>

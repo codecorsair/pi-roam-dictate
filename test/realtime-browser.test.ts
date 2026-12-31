@@ -142,6 +142,7 @@ test("early final, relay errors and outbound backpressure close rather than comm
 
 test("prepares audio in the gesture, gates worklet connection, and drains captured tail before Stop", async (t) => {
   const events: string[] = [];
+  let requested: unknown;
   const track = new EventTarget();
   const stream = { getTracks: () => [Object.assign(track, { stop() { events.push("mic-stop"); } })],
     getAudioTracks: () => [track] };
@@ -173,7 +174,7 @@ test("prepares audio in the gesture, gates worklet connection, and drains captur
     disconnect() {}
   }
   for (const [key, value] of Object.entries({ AudioContext: AudioContextFake, AudioWorkletNode: WorkletFake,
-    window: { setTimeout }, navigator: { mediaDevices: { async getUserMedia() { events.push("permission"); return stream; } } },
+    window: { setTimeout }, navigator: { mediaDevices: { async getUserMedia(options: unknown) { events.push("permission"); requested = options; return stream; } } },
   })) {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -184,7 +185,10 @@ test("prepares audio in the gesture, gates worklet connection, and drains captur
   }
 
   const controller = new AbortController();
-  const microphone = capture(controller.signal, assert.fail, assert.fail);
+  const microphone = capture(controller.signal, assert.fail, assert.fail, false);
+  assert.deepEqual(requested, {
+    audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false,
+  });
   assert.deepEqual(events, ["permission", "resume"]);
   await microphone.ready;
   assert.deepEqual(events, ["permission", "resume"]);

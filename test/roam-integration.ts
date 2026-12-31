@@ -272,6 +272,10 @@ test("Dictate preferences and both credential controls work at desktop and phone
     const password = (provider: string) => `${keyForm(provider)} input[type=password]`;
     const see = (text: string) => browser.wait(`document.querySelector('${form}')?.textContent.includes(${JSON.stringify(text)})`);
     await see("TinyASR");
+    const processing = `${form} [aria-label="Browser audio processing"] [data-choice="on"]`;
+    await browser.click(processing);
+    await browser.wait(`document.querySelector('${processing}')?.getAttribute('aria-pressed') === 'true'`);
+    assert.equal(await browser.evaluate("localStorage.getItem('jbcode.dictate.audio-processing')"), "on");
     assert.equal(await browser.evaluate("innerWidth"), DESKTOP.width);
     const absent = async (provider: string) =>
       assert.equal(await browser.evaluate(`document.querySelector('${keyForm(provider)}')`), null, `${provider} key is hidden`);

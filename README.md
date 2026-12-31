@@ -37,6 +37,10 @@ Click the microphone beside **Send**, speak, and click the stop square before th
 
 With **Built-in** realtime mode or **OpenAI Realtime**, interim text appears in a separate live preview, not in the draft. It can still change. Stop inserts only the final transcript. Cancel discards the preview; with OpenAI Realtime it can’t recall audio already sent to the provider.
 
+### Browser audio processing
+
+Echo cancellation, noise suppression and automatic volume are off by default, because they can garble speech while the same computer plays music. Turn **Browser audio processing** on in Dictate settings if you use speakers or record in a noisy room. It's saved in that browser only and applies to the next recording.
+
 ## Choose a transcription backend
 
 Pick the provider in Dictate settings; it saves at once, and the page shows that provider’s options. **OpenAI** and **OpenAI Realtime** below are OpenAI’s *Clip* and *Realtime* modes. Choosing OpenAI starts in Clip mode.

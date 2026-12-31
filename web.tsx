@@ -4,7 +4,7 @@ import { thingPage, useMe } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type ComposerButtonProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { recordingSeconds } from "./audio-limits.ts";
-import { isBackend, isCleanupLevel } from "./preferences.ts";
+import { isBackend, isCleanupLevel, PROCESSING_KEY } from "./preferences.ts";
 import { capture, pcm16, type Capture } from "./capture.ts";
 import { MODEL_DOWNLOADING, RealtimeBrowserError, startRealtime, type RealtimeTurn } from "./realtime-browser.ts";
 import { resampler } from "./resampler.ts";
@@ -330,7 +330,8 @@ function Dictate({ insert, focus, scope, preview }: ComposerButtonProps & { scop
       job.timer = window.setTimeout(() => stopJob(job, "Dictation setup timed out. Try again."), 20_000);
       // Prepare the mic in the click for Safari, but don't attach the worklet
       // to it until the authenticated mode (and, for live, relay readiness) is known.
-      job.capture = capture(signal, reachedLimit, () => stopJob(job, "Microphone disconnected."));
+      const processing = localStorage.getItem(PROCESSING_KEY) === "on";
+      job.capture = capture(signal, reachedLimit, () => stopJob(job, "Microphone disconnected."), processing);
       const [{ backend, live, cleanup }] = await Promise.all([readMode(token, signal), job.capture.ready]);
       if (current.current !== job) return;
       if (document.hidden) return stopJob(job, BACKGROUNDED);
